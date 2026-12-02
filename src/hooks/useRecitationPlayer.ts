@@ -329,7 +329,6 @@ export function useRecitationPlayer({
     let frame = 0;
 
     const tick = () => {
-      frame = requestAnimationFrame(tick);
       const audio = audioRef.current;
       if (!audio) return;
 
@@ -417,8 +416,26 @@ export function useRecitationPlayer({
       }
     };
 
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const frameTick = () => {
+      frame = requestAnimationFrame(frameTick);
+      tick();
+    };
+    frame = requestAnimationFrame(frameTick);
+
+    // Animation frames stop entirely when the page is hidden (screen locked,
+    // app backgrounded), and with them every repeat/skip rule above, so the
+    // recitation would run straight through the reader's settings. Timers
+    // keep firing in the background, so they take over then. Browsers throttle
+    // them (about once a second, less after minutes hidden), so a jump or stop
+    // can land late there; that is best effort, not exact.
+    const timer = window.setInterval(() => {
+      if (document.hidden) tick();
+    }, 150);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearInterval(timer);
+    };
   }, [playing, unmemorizedSpans]);
 
   // --- controls ------------------------------------------------------------
