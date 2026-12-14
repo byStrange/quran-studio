@@ -31,10 +31,11 @@
     "typecheck": "tsc --noEmit",
     "test:streak": "tsx scripts/test/streak.ts",
     "test:smoke": "tsx scripts/test/smoke.ts",
+    "test:markdown": "tsx scripts/test/markdown.ts",
     "test:journey": "tsx scripts/test/journey.ts",
     "test:mushaf": "tsx scripts/test/mushaf-check.ts",
     "test:mushaf-fonts": "tsx scripts/test/mushaf-fonts.ts",
-    "test": "tsx scripts/test/streak.ts && tsx scripts/test/smoke.ts",
+    "test": "tsx scripts/test/markdown.ts && tsx scripts/test/streak.ts && tsx scripts/test/smoke.ts",
     "changelog": "bash scripts/changelog.sh",
     "release": "bash scripts/release.sh"
   },
