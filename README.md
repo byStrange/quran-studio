@@ -19,6 +19,12 @@ quiz button beside it. The app opens with the next tafsir you haven't read for
 an ayah you have memorized, and a whole surah can be read end to end in one
 continuous scroll.
 
+**Journey** is a second way in, for younger readers who already recite and want
+to know what they are saying: each surah is a path of short stops, and a stop is
+a few minutes of scenes — the reciter recites while each word lights up with its
+meaning, the words are met and played with, and then you recite it yourself
+with the meaning following your own pace.
+
 Recitation plays from the reciter's own continuous surah recording — the reader
 follows the ayah, and the word, as it is sung — with 13 reciters, per-surah
 offline downloads, and separate markers for what you have memorized and what
@@ -116,6 +122,27 @@ pnpm app:dev     # desktop app (Tauri)
 pnpm dev         # browser preview — no AI, since that needs the Rust backend
 ```
 
+### 9. (Optional) Enable the Uzbek gloss contribution tool
+
+A gated desktop tool where trusted volunteers photograph a page of a printed
+Uzbek word-by-word Quran and the Ollama vision model transcribes the gloss under
+each run of Arabic words. The book glosses phrases, not single words, so a gloss
+is a *segment* (a range of positions in a verse): the model proposes the
+grouping, the contributor adjusts it (merge/split) and corrects the text, and a
+reviewer approves it into `gloss_uz_segments`. To turn it on:
+
+- Pin a vision-capable model in `.env` as `OLLAMA_VISION_MODEL` (the text models
+  are not multimodal).
+- Add contributors to the allowlist with the service role (Supabase SQL editor).
+  `can_review` marks the few who may approve submissions into the live corpus:
+
+  ```sql
+  insert into gloss_uz_contributors (user_id, can_review)
+  select id, true from auth.users where email = 'you@example.com';
+  ```
+
+The tool then appears in the sidebar for those accounts only, in the desktop app.
+
 ---
 
 ## Commands
@@ -130,6 +157,7 @@ pnpm dev         # browser preview — no AI, since that needs the Rust backend
 | `pnpm seed:tafsir` | Re-import just the tafsir editions |
 | `pnpm seed:translation-ru` | Import the Russian verse translation (Kuliev) |
 | `pnpm seed:translation-uz` | Import the Uzbek verse translation (Muhammad Sodiq, Latin) |
+| `pnpm seed:translation-uz-mansur` | Import the Uzbek verse translation (Alouddin Mansur, Cyrillic) |
 | `pnpm seed:wbw-ru` | Import the Russian word-by-word glosses |
 | `pnpm seed:mushaf` | Import the 604-page Madani mushaf layout |
 | `pnpm seed:audio` | Import reciters, surah recordings and ayah timings |

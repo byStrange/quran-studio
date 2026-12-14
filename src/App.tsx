@@ -11,9 +11,21 @@ import { SurahReader } from "./routes/SurahReader";
 import { Vocabulary } from "./routes/Vocabulary";
 import { Quiz } from "./routes/Quiz";
 import { Memorization } from "./routes/Memorization";
+import { Journey } from "./routes/Journey";
+import { JourneySurah } from "./routes/JourneySurah";
+import { JourneyLesson } from "./routes/JourneyLesson";
 import { Settings } from "./routes/Settings";
+import { Mistakes } from "./routes/Mistakes";
+import { GlossContribute } from "./routes/GlossContribute";
 import { About } from "./routes/About";
 import { Spinner } from "./components/ui/feedback";
+import { useAiConfigSync } from "./hooks/useAiAccess";
+
+/** Renders nothing; keeps the backend's AI credentials in step with Supabase. */
+function AiConfigSync() {
+  useAiConfigSync();
+  return null;
+}
 
 export default function App() {
   const { session, loading } = useAuth();
@@ -30,6 +42,7 @@ export default function App() {
         <AuthScreen />
       ) : (
         <AppShell>
+          <AiConfigSync />
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/browse" element={<Browse />} />
@@ -41,7 +54,12 @@ export default function App() {
             <Route path="/vocabulary" element={<Vocabulary />} />
             <Route path="/quiz" element={<Quiz />} />
             <Route path="/memorization" element={<Memorization />} />
+            <Route path="/mistakes" element={<Mistakes />} />
+            <Route path="/journey" element={<Journey />} />
+            <Route path="/journey/:surahNumber" element={<JourneySurah />} />
+            <Route path="/journey/:surahNumber/:ayahStart" element={<JourneyLesson />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/contribute/gloss" element={<GlossContribute />} />
             <Route path="/about" element={<About />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

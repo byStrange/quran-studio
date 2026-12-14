@@ -176,6 +176,98 @@ export function useSurahVerseIds(surahNumber: number | null) {
   });
 }
 
+/** An ayah without its word breakdown: text, tajweed and translations only. */
+export type PlainVerse = Omit<VerseWithWords, "words">;
+
+/**
+ * Every ayah of a surah as plain text, for the mistakes practice page.
+ *
+ * A practice passage needs a few ayahs either side of the flagged one, and the
+ * flagged ayahs of a surah are scattered through it — fetching the surah once
+ * (286 rows at most, without words) serves every passage in it.
+ */
+export function useSurahAyahs(surahNumber: number | null) {
+  return useQuery({
+    ...CONTENT_QUERY,
+    queryKey: ["surah-ayahs", surahNumber],
+    enabled: surahNumber !== null,
+    queryFn: async (): Promise<PlainVerse[]> => {
+      return offlineFirst(
+        async () => {
+          const rows = await local.surahVerses(surahNumber!, null, Infinity);
+          return rows?.map(({ words: _words, ...verse }) => verse);
+        },
+        async () => {
+          const { data, error } = await supabase
+            .from("quran_verses")
+            .select("*")
+            .eq("surah_number", surahNumber!)
+            .order("ayah_number");
+          if (error) throw error;
+          return (data ?? []) as unknown as PlainVerse[];
+        },
+      );
+    },
+  });
+}
+
+/** One word of a chosen ayah range, for the gloss contribution tool's scaffold. */
+export interface AyahRangeWord {
+  id: number;
+  arabic: string;
+  gloss_en: string | null;
+  verse_id: number;
+  surah_number: number;
+  ayah_number: number;
+  position: number;
+}
+
+/**
+ * Every word of an ayah range, in reading order, for the gloss tool.
+ *
+ * Not a `CONTENT_QUERY` and not offline-first on purpose: this reads live from
+ * Supabase and the tool is desktop + online by nature. Enabled only once a
+ * range is committed. Carries `verse_id` and `position` because an Uzbek gloss
+ * is a segment — a range of positions within a verse — not a per-word value.
+ */
+export function useAyahRangeWords(
+  range: { surah: number; start: number; end: number } | null,
+) {
+  return useQuery({
+    queryKey: ["ayah-range-words", range?.surah, range?.start, range?.end],
+    enabled: range !== null,
+    staleTime: 0,
+    queryFn: async (): Promise<AyahRangeWord[]> => {
+      const { data, error } = await supabase
+        .from("quran_verses")
+        .select(
+          "id, surah_number, ayah_number, words:quran_words(id, position, arabic, gloss_en)",
+        )
+        .eq("surah_number", range!.surah)
+        .gte("ayah_number", range!.start)
+        .lte("ayah_number", range!.end)
+        .order("ayah_number");
+      if (error) throw error;
+      const rows: AyahRangeWord[] = [];
+      for (const verse of data ?? []) {
+        const words = [...(verse.words ?? [])].sort((a, b) => a.position - b.position);
+        for (const w of words) {
+          rows.push({
+            id: w.id,
+            arabic: w.arabic,
+            gloss_en: w.gloss_en,
+            verse_id: verse.id,
+            surah_number: verse.surah_number,
+            ayah_number: verse.ayah_number,
+            position: w.position,
+          });
+        }
+      }
+      return rows;
+    },
+  });
+}
+
 /** The tafsir editions that were seeded, in the order the picker shows them. */
 export function useTafsirEditions() {
   return useQuery({

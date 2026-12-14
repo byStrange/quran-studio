@@ -1,8 +1,9 @@
 /**
  * AI generation, cached in Supabase.
  *
- * Generation always goes through a Rust Tauri command so the Ollama Cloud key
- * stays in the backend process. Results are cached in shared tables and reused
+ * Generation always goes through a Rust Tauri command. The provider key is
+ * stored in Supabase and only handed to accounts an admin granted AI access;
+ * the backend holds it in memory. Results are cached in shared tables and reused
  * by every user, so each word explanation and ruku summary is produced once.
  */
 import { invoke } from "@tauri-apps/api/core";
@@ -48,9 +49,59 @@ export async function getAiStatus(): Promise<AiStatus> {
   return invoke<AiStatus>("ai_status");
 }
 
-export async function setAiApiKey(apiKey: string): Promise<AiStatus> {
+/** Provider credentials as stored in Supabase and handed to the backend. */
+export interface AiConfig {
+  provider: "ollama" | "curialy";
+  apiKey: string;
+  baseUrl: string | null;
+  model: string | null;
+  visionModel: string | null;
+}
+
+/**
+ * Gives the backend the credentials this account was granted (or clears them
+ * with `null`). They live in the backend's memory only.
+ */
+export async function setAiConfig(config: AiConfig | null): Promise<AiStatus> {
   if (!isTauri()) throw new AiUnavailableError(NOT_IN_TAURI);
-  return invoke<AiStatus>("ai_set_api_key", { apiKey });
+  return invoke<AiStatus>("ai_set_config", { config });
+}
+
+// --- word-by-word gloss extraction (vision) --------------------------------
+
+/** One Arabic word to be glossed, keyed by its `quran_words.id`. */
+export interface ScaffoldWord {
+  id: number;
+  arabic: string;
+}
+
+/**
+ * One phrase gloss the vision model read off the page, over the run of word ids
+ * it covers. The printed mushaf glosses runs of words, not single words, so a
+ * segment is the unit; a single-word gloss is just `ids` of length one.
+ */
+export interface ExtractedSegment {
+  ids: number[];
+  gloss: string;
+}
+
+/**
+ * Reads the Uzbek word-by-word glosses off photographed mushaf page(s).
+ *
+ * `words` is the ordered scaffold built from `quran_words`; the model groups
+ * consecutive words that share one printed gloss, and the backend reconciles the
+ * groups into a clean ordered partition of the scaffold. `images` are base64
+ * strings WITHOUT the `data:` URL prefix. Desktop only — the Ollama key lives in
+ * the backend. Unlike the other generators this is never cached: it is a one-off
+ * transcription a human then adjusts, not a shared result.
+ */
+export async function extractGlosses(
+  words: ScaffoldWord[],
+  images: string[],
+  language: Language,
+): Promise<ExtractedSegment[]> {
+  if (!isTauri()) throw new AiUnavailableError(NOT_IN_TAURI);
+  return invoke<ExtractedSegment[]>("ai_extract_glosses", { words, images, language });
 }
 
 // --- word context ----------------------------------------------------------
@@ -296,6 +347,124 @@ export async function getTafsirSummary(
   if (error) console.warn("could not cache tafsir summary:", error.message);
 
   return { summary: generated.summary, model_used: row.model_used, generated_at: row.generated_at };
+}
+
+// --- journey lessons ---------------------------------------------------------
+
+/**
+ * What a Journey stop teaches, written for a child from the tafsir. Every
+ * point and question carries a `quote` the backend found in the tafsir itself;
+ * one it could not find was dropped before this was returned.
+ */
+export interface JourneyLessonBody {
+  gist: string;
+  points: Array<{ point: string; ayah: number | null; quote: string }>;
+  questions: Array<{
+    question: string;
+    /** Three, the right one at `answer`. */
+    options: string[];
+    answer: number;
+    why: string;
+    quote: string;
+  }>;
+}
+
+export interface JourneyLessonKey {
+  edition: string;
+  surahNumber: number;
+  ayahStart: number;
+  ayahEnd: number;
+}
+
+/**
+ * The cached lesson for a stop, or null when there is none.
+ *
+ * Also null when the cache cannot be read at all — in particular on a
+ * database the `journey_ai_lesson` migration has not reached yet. A missing
+ * cache is a reason to generate or to fall back, never to fail a lesson.
+ */
+export async function fetchCachedJourneyLesson(
+  key: JourneyLessonKey,
+  language: Language,
+): Promise<JourneyLessonBody | null> {
+  const { data, error } = await supabase
+    .from("journey_ai_lesson")
+    .select("lesson")
+    .eq("edition", key.edition)
+    .eq("surah_number", key.surahNumber)
+    .eq("ayah_start", key.ayahStart)
+    .eq("ayah_end", key.ayahEnd)
+    .eq("language", language)
+    .maybeSingle();
+  if (error) return null;
+  return data ? (data.lesson as unknown as JourneyLessonBody) : null;
+}
+
+/** Which of a surah's stops already have a lesson, as "ayahStart-ayahEnd". */
+export async function fetchCachedJourneyLessonRanges(
+  edition: string,
+  surahNumber: number,
+  language: Language,
+): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from("journey_ai_lesson")
+    .select("ayah_start, ayah_end")
+    .eq("edition", edition)
+    .eq("surah_number", surahNumber)
+    .eq("language", language);
+  if (error) return new Set();
+  return new Set((data ?? []).map((row) => `${row.ayah_start}-${row.ayah_end}`));
+}
+
+/**
+ * Writes the lesson for a stop and caches it for every reader.
+ *
+ * Needs the Rust backend and a configured key; throws `AiUnavailableError`
+ * (or whatever the model returned) otherwise, and the caller decides what a
+ * lesson does without it.
+ */
+export async function generateJourneyLesson(
+  input: JourneyLessonKey & {
+    tafsirName: string;
+    surahName: string;
+    /** The ayahs, one per line as "N. translation". */
+    ayahs: string;
+    content: string;
+  },
+  language: Language,
+): Promise<JourneyLessonBody> {
+  if (!isTauri()) throw new AiUnavailableError(NOT_IN_TAURI);
+
+  const generated = await invoke<{ lesson: JourneyLessonBody; model_used: string }>(
+    "ai_generate_journey_lesson",
+    {
+      tafsirName: input.tafsirName,
+      surahName: input.surahName,
+      surahNumber: input.surahNumber,
+      ayahStart: input.ayahStart,
+      ayahEnd: input.ayahEnd,
+      ayahs: input.ayahs,
+      content: input.content,
+      language,
+    },
+  );
+
+  const { error } = await supabase.from("journey_ai_lesson").upsert(
+    {
+      edition: input.edition,
+      surah_number: input.surahNumber,
+      ayah_start: input.ayahStart,
+      ayah_end: input.ayahEnd,
+      language,
+      lesson: generated.lesson as unknown as Json,
+      model_used: generated.model_used,
+      generated_at: new Date().toISOString(),
+    },
+    { onConflict: "edition,surah_number,ayah_start,ayah_end,language" },
+  );
+  if (error) console.warn("could not cache journey lesson:", error.message);
+
+  return generated.lesson;
 }
 
 /**

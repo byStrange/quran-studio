@@ -449,6 +449,17 @@ tafsir marker is a separate corner icon on the same tile, because the two
 finish at different times and the rukus that are memorized but not yet read are
 precisely what the second marker was added to surface.
 
+**Word-by-word is interlinear only — each gloss under its own word.** It began
+as a toggle between a row of cards below the translation and glosses printed
+under the Arabic; the interlinear form won and the cards were removed, along
+with the setting that chose between them. Under-the-word is simply the better
+reading: the eye stays on the ayah instead of jumping to a card grid, the word
+and its meaning never drift apart, and it is how an interlinear mushaf has
+always set the two. The expand/collapse control that shows and hides the
+word-by-word is untouched — it was never the thing in question. The word's
+popover (explanation, learning controls) is shared with what the cards used, so
+nothing was lost by dropping them.
+
 ---
 
 ## Mushaf mode
@@ -835,14 +846,50 @@ already legible there are left at their printed value.
 
 ## Localization
 
-**One language, not two.** The picker sets the interface, the verse
-translation, the word-by-word glosses, the tafsir edition and the language the
-AI writes in — all of it, from one row in Settings. That reverses the Russian
-mode decision above, which kept the interface English on the theory that the
-two are separate requests. They are not, often enough to matter: a reader who
-picks Russian wants a Russian app, and making them find a second switch to get
-one served the rare case at the common one's expense. Two settings also have to
-be explained; one does not.
+**One language, not two.** The picker sets the interface, the word-by-word
+glosses, the tafsir edition and the language the AI writes in — from one row in
+Settings. That reverses the Russian mode decision above, which kept the
+interface English on the theory that the two are separate requests. They are
+not, often enough to matter: a reader who picks Russian wants a Russian app, and
+making them find a second switch to get one served the rare case at the common
+one's expense. Two settings also have to be explained; one does not.
+
+**Verse translations are the one thing the language no longer fixes on its
+own.** They became a *set* the reader chooses in `ui_prefs.translations` and
+stacks under the Arabic, because the language-to-translation mapping stopped
+being one-to-one: Uzbek carries two translations (Shaykh Muhammad Sodiq in
+Latin, Alouddin Mansur in Cyrillic), and a reader may want more than one at
+once — an English reader checking an Uzbek rendering, or the two Uzbek editions
+side by side. This is deliberately *not* a return to two language pickers: the
+interface, glosses, tafsir and AI still move as one with the language. Only the
+verse translation, the one piece a reader genuinely wants to multiply, was
+pulled out.
+
+The default stays the common case. An empty `translations` means "follow the
+interface language", so every existing reader — and every new one who never
+opens the picker — sees exactly the one translation the language used to pick on
+its own. A non-empty list is an explicit choice; unknown keys are dropped on
+read, and the resolver never returns an empty set, so the reader always shows at
+least one translation.
+
+**A translation is still a column, not a table.** A `quran_translations` table
+was considered and rejected for the same reason it was at the Uzbek migration:
+a translation is one short string per verse, the read paths already `select *`,
+and the registry in `lib/language.ts` chooses which columns to render rather
+than which rows to fetch. Adding Alouddin Mansur was therefore a column
+(`translation_uz_mansur`), a seed script, and a row in that registry — no read
+path changed. The editions table earns its place for tafsir (ranged, paragraphs
+long, genuinely sparse) and not here.
+
+**Alouddin Mansur is the one Cyrillic verse translation, on purpose.** The only
+published edition of it is Cyrillic, and it is a translation Uzbek readers ask
+for by name, so the reader offers it labelled as Cyrillic rather than going
+without it. This is the same stance the bundled Al-Mukhtasar tafsir already took
+(below): the script is a fact about the edition, and a reader who selects it is
+one who reads that script. The Latin-only guard in `seed/translation-uz.ts`
+still holds for `translation_uz` — the column that stands in for the Uzbek
+interface — while `seed/translation-uz-mansur.ts` inverts it and *requires*
+Cyrillic, so fetching the wrong resource fails loudly either way.
 
 **English, Russian, Uzbek.** Uzbek in the Latin alphabet, which is what the
 country writes in today. The bundled Al-Mukhtasar tafsir is Cyrillic, because
@@ -883,9 +930,11 @@ reports an unimported Uzbek translation as a note rather than a failure. The
 alternative — holding the language back until it is complete — trades an app
 that is Uzbek in most places for one that is Uzbek in none.
 
-**No `gloss_uz` column.** There is nothing upstream to fill it with, and a
-column that is null for all 77,429 rows is a promise the data cannot keep.
-Uzbek reads the English glosses, and `lib/language.ts` says so.
+**No per-word `gloss_uz` column.** There is nothing upstream to fill it with,
+and a column that is null for all 77,429 rows is a promise the data cannot keep.
+Uzbek word-level lookups read the English glosses, and `lib/language.ts` says
+so. The Uzbek word-by-word that *is* built in-app is phrase-level and lives in
+`gloss_uz_segments` (see the gloss contribution tool below), not on the word.
 
 **The Uzbek prompt carries writing notes; English and Russian do not.**
 `language_guidance` in `src-tauri/src/ollama.rs` appends three things to the
@@ -912,6 +961,77 @@ costs about 60 MB unpacked. Building the AppImage locally needs `patchelf` on
 
 ---
 
+## Journey
+
+A second way through the Quran, for a younger reader who already recites and
+does not yet know what the words mean. The study reader is built around tafsir
+and long reading; Journey is built around the opposite: short sittings, almost
+no prose, and the meaning tied to the *sound* of each word.
+
+- **A surah is cut into stops by word count, not ayah count** (about two dozen
+  words, at most four ayahs, never splitting an ayah). Ayahs are not a unit of
+  effort: Al-Ikhlas is four ayahs and fifteen words; one ayah of Al-Baqarah can
+  be a page. `lib/journey/plan.ts`.
+- **A stop is a fixed arc of scenes**: listen (each word lights up as it is
+  recited and its meaning arrives with it), meet the words, match them, hear
+  one and pick it, build an ayah's meaning word by word, pick the ayah that
+  says a given meaning, put the ayahs in order, then recite it yourself with
+  the meaning following your own taps. Scenes the passage cannot support are
+  left out rather than played hollow. The planner is pure and seeded, so it is
+  tested offline (`pnpm test:journey`) and a lesson never reshuffles mid-play.
+- **The last scene is silent and cannot be failed.** The app cannot hear a
+  recitation, and pretending to grade one would teach tapping instead of
+  reciting. Stars come from the games before it; finishing always earns one.
+- **Nothing is locked.** Children arrive already reciting whichever surahs
+  their teacher chose. The map suggests an order (Al-Fatiha, then An-Nas
+  backwards) and lets any surah be opened.
+- **The Arabic of an ayah is never scrambled or distorted.** Games rearrange
+  meanings, whole words and whole ayahs; wrong answers get a shake, not a
+  penalty screen.
+- **Clips, not a transport.** `useJourneyAudio` plays ranges out of the same
+  continuous surah recording the reader uses (a word, an ayah, a passage) and
+  answers each request with a promise, because scenes need to know when a clip
+  ended. It gives the CDN four seconds before trying the relay: on a network
+  where the CDN hangs rather than refuses, the audio element waits most of a
+  minute to report an error.
+- **Single words are played from quran.com's word-by-word recordings**
+  (`audio.qurancdn.com/wbw/SSS_AAA_WWW.mp3`), not cut from the reciter. A word
+  lifted out of continuous recitation starts and ends mid-sound however it is
+  padded. The reciter's recording remains the fallback (offline with a
+  downloaded surah, or the host unreachable). The files are served publicly
+  and used by quran.com's own apps, but no licence is published for them;
+  quran.com is credited on the About screen like the other sources.
+- **The tafsir scene is written for a child, from the tafsir, and held to it.**
+  `ai_generate_journey_lesson` gives the model the stop's ayahs and every
+  tafsir entry that touches them, and asks for a one-sentence gist, three or
+  four points and three multiple-choice questions in a child's words. Each
+  point and question must carry a `quote` copied from the tafsir; the backend
+  drops any whose quote it cannot find (`validate_lesson`), and any question
+  that is not three distinct options with one marked. This is the only form
+  of the tafsir its reader sees, so the grounding rule is the same one the
+  summary's narrations live by, applied to everything. Wrong options are
+  asked to be about a different thing rather than a false belief.
+- **Lessons are cached per stop in `journey_ai_lesson`** (edition, surah, ayah
+  range, language), shared by every reader, so one prepared on a device with
+  the AI is there on a child's phone without it. The surah page has a "prepare
+  all" control for exactly that. Where there is no cached lesson and no AI,
+  the scene borrows the study reader's cached tafsir summary if one exists
+  (written for an adult; better than nothing) and otherwise steps aside. The
+  same fallback covers a database the migration has not reached.
+- **Progress lives in `profiles.ui_prefs.journey`**, mirrored in localStorage
+  and merged (best result per stop wins). No migration, follows the account
+  across devices, and a stop finished offline is not lost. The cost is that it
+  cannot be queried across accounts; a parent or older-sibling view would need
+  real tables.
+- **It feeds the existing systems rather than duplicating them.** Lesson time
+  goes through the reading timer (so it counts toward the streak), and words
+  met in a stop that have no review history join the spaced-repetition deck as
+  "learning".
+- **Word meanings in Uzbek do not exist yet** (the Uzbek glosses are
+  phrase-level and still being contributed), so an Uzbek reader picks Russian
+  or English for word meanings on the Journey map; ayah translations stay
+  Uzbek.
+
 ## Deliberately not built (v1)
 
 - **OAuth providers.** Email/password only; adding providers is Supabase
@@ -923,3 +1043,33 @@ costs about 60 MB unpacked. Building the AppImage locally needs `patchelf` on
 - **Offline write queue.** Reads are cached aggressively by TanStack Query, but
   writes require connectivity. Unflushed reading time is retained in memory and
   retried rather than silently dropped.
+- **Uzbek word-by-word, built in-app from photographs.** No Uzbek word-by-word
+  corpus exists upstream (the reason `uzbek_mode` left `gloss_uz` off). Rather
+  than wait for one, trusted volunteers photograph a page of a printed Uzbek
+  word-by-word mushaf and the app's Ollama vision model transcribes the gloss.
+  The model is handed the known, ordered list of that range's Arabic words as a
+  scaffold — the alignment back to `quran_words` is our data, not the model's
+  reading of the page grid, which is the part OCR gets wrong. The physical book
+  paginates differently from the Madani mushaf the app stores, so the capture
+  unit is an ayah range, not a page number.
+- **A gloss is a segment, not a word.** This book prints one Uzbek gloss under a
+  *run* of Arabic words as often as under a single one, so the corpus is
+  `gloss_uz_segments` — a gloss keyed by a range of positions in a verse — not a
+  `quran_words.gloss_uz` column (dropped; a phrase has nowhere to live on a
+  single word, and the old column only ever smeared one across the run). The
+  model proposes the grouping, the backend reconciles it into a clean partition
+  of the scaffold, and the contributor adjusts it (merge/split) before submit.
+- **A review queue, not direct writes.** Contributions land in a staging pair
+  (`gloss_uz_batches` / `gloss_uz_submissions`) and reach the live
+  `gloss_uz_segments` only when a reviewer approves the batch — scripture-adjacent
+  text that a reader will trust should not go live on one person's OCR
+  correction. Approval replaces only the live segments its batch overlaps, so a
+  re-grouped span cleanly supersedes what it covers while a verse's other
+  approved segments survive a partial resubmission.
+- **The app's first role.** Gating this needed the first notion of privilege in
+  a schema that had only self-owned rows and public content. It is a single
+  allowlist table (`gloss_uz_contributors`, `can_review` for approvers) you
+  populate with the service role, checked inside `security definer` RPCs that
+  carry every write path — the content tables themselves still take no client
+  writes. Deliberately the whole of it: no general role system, just the one
+  allowlist the one gated feature needs.

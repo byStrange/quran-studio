@@ -1,6 +1,7 @@
 import type { Database } from "./database.types";
 import type { Language } from "./i18n";
 import type { TajweedSpan } from "./tajweed";
+import type { JourneyState } from "./journey/progress";
 
 type Tables = Database["public"]["Tables"];
 
@@ -113,6 +114,19 @@ export interface UiPrefs {
   /** Show the word-by-word breakdown expanded by default. */
   wordsExpanded: boolean;
   /**
+   * Which verse translations the reader stacks, as `TRANSLATION_EDITIONS` keys
+   * in display order.
+   *
+   * Empty means "follow the interface language" — the state every reader starts
+   * in, which shows the one translation the `language` setting used to pick on
+   * its own. A non-empty list is an explicit choice made in Settings, and may
+   * hold several (two Uzbek editions beside the English, say). Unknown keys are
+   * ignored on read, so an edition dropped from a later build degrades to the
+   * language default rather than to a blank reader. Resolved through
+   * `resolveTranslationKeys` / `selectedVerseTranslations` in `lib/language.ts`.
+   */
+  translations: string[];
+  /**
    * Colour the Arabic by tajweed rule. On by default: readers who rely on the
    * colouring to recite correctly should not have to discover a setting first,
    * and it is a change of colour only, so it costs nothing to those who don't.
@@ -149,6 +163,13 @@ export interface UiPrefs {
   followRecitation: boolean;
   /** Tint the word currently being recited inside the word-by-word row. */
   highlightWords: boolean;
+  /**
+   * Journey progress — stars per stop, surahs finished — which is not a
+   * preference at all but lives here so it follows the account without a table
+   * of its own. Absent until the first stop is finished. Read through
+   * `parseJourney`, never directly: see `lib/journey/progress.ts`.
+   */
+  journey?: JourneyState;
 }
 
 export const DEFAULT_TAFSIR_EDITION = "en-tafisr-ibn-kathir";
@@ -159,6 +180,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   tafsirEdition: DEFAULT_TAFSIR_EDITION,
   theme: "system",
   wordsExpanded: false,
+  translations: [],
   tajweed: true,
   readerMode: "study",
   reciterId: null,

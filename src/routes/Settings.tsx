@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Check, KeyRound, LogOut, Monitor, Moon, Sun } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { useTheme } from "@/providers/ThemeProvider";
@@ -7,8 +7,14 @@ import { useProfile, useUiPrefs, useUpdateProfile } from "@/hooks/useProfile";
 import { useActiveReciter, useReciters } from "@/hooks/useRecitation";
 import { useTafsirEditions } from "@/hooks/useQuranData";
 import { useDownloadedSurahs } from "@/hooks/useAudioDownloads";
-import { describeAiError, getAiStatus, isTauri, setAiApiKey } from "@/lib/ai";
-import { editionMatchesLanguage } from "@/lib/language";
+import { getAiStatus, isTauri } from "@/lib/ai";
+import { useAiAccess } from "@/hooks/useAiAccess";
+import { AiAdminCard } from "@/components/settings/AiAdminCard";
+import {
+  editionMatchesLanguage,
+  resolveTranslationKeys,
+  TRANSLATION_EDITIONS,
+} from "@/lib/language";
 import { DEFAULT_LANGUAGE, isLanguage, LANGUAGES, languageInfo } from "@/lib/i18n";
 import { useLanguage, useT, type TFunction } from "@/providers/I18nProvider";
 import type { ReaderMode } from "@/lib/types";
@@ -16,9 +22,7 @@ import { Page } from "@/components/layout/AppShell";
 import { OfflineCard } from "@/components/settings/OfflineCard";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/field";
 import { SelectField, Toggle } from "@/components/ui/primitives";
-import { useToast } from "@/components/ui/toast";
 import { cn, detectTimezone } from "@/lib/utils";
 
 const themes = (t: TFunction) =>
@@ -58,32 +62,30 @@ export function Settings() {
   // Resolved rather than read straight from prefs, so the picker shows the
   // reciter that will actually play when nothing has been chosen yet.
   const reciter = useActiveReciter(prefs.reciterId);
-  const toast = useToast();
 
-  const [apiKey, setApiKey] = useState("");
+  // Resolved so the checkboxes show what the reader actually renders — a reader
+  // who has chosen nothing still sees their language's translation ticked, and
+  // the first toggle materialises that implicit set into an explicit one.
+  const selectedTranslations = resolveTranslationKeys(prefs.translations, language);
+  const toggleTranslation = (key: string, on: boolean) => {
+    const next = new Set(selectedTranslations);
+    if (on) next.add(key);
+    else next.delete(key);
+    // Never leave the reader with no translation; refuse to clear the last one.
+    if (next.size === 0) return;
+    updateProfile.mutate({
+      ui_prefs: {
+        translations: TRANSLATION_EDITIONS.filter((e) => next.has(e.key)).map((e) => e.key),
+      },
+    });
+  };
+
+  const { hasAccess, isAdmin } = useAiAccess();
 
   const aiStatus = useQuery({
     queryKey: ["ai-status"],
     queryFn: getAiStatus,
     retry: false,
-  });
-
-  const saveKey = useMutation({
-    mutationFn: () => setAiApiKey(apiKey.trim()),
-    onSuccess: (status) => {
-      setApiKey("");
-      void aiStatus.refetch();
-      toast(
-        status.model
-          ? t("settings.connectedToast", { model: status.model })
-          : (status.error ?? t("settings.keySaved")),
-        status.model ? "success" : "error",
-      );
-    },
-    // A rejected `invoke` throws the serialized Rust error as a plain string,
-    // not an Error, so an `instanceof` check would discard every backend
-    // message and report a useless generic failure.
-    onError: (error) => toast(describeAiError(error, t), "error"),
   });
 
   // Offer to correct a profile timezone that no longer matches the machine.
@@ -142,9 +144,7 @@ export function Settings() {
                   {t("settings.languageRow")}
                 </div>
                 <p className="mt-0.5 text-[0.75rem] text-fg-subtle">
-                  {t("settings.languageRowDescription", {
-                    translator: languageInfo(language).translator,
-                  })}
+                  {t("settings.languageRowDescription")}
                 </p>
               </div>
               <SelectField
@@ -184,6 +184,49 @@ export function Settings() {
                 {t("settings.uzbekDataNote")}
               </p>
             ) : null}
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title={t("settings.translations")}
+            description={t("settings.translationsDescription")}
+          />
+          <CardBody className="space-y-4">
+            {TRANSLATION_EDITIONS.map((edition, i) => {
+              const checked = selectedTranslations.includes(edition.key);
+              return (
+                <div
+                  key={edition.key}
+                  className={cn(
+                    "flex items-center justify-between gap-6",
+                    i > 0 && "border-t border-border pt-4",
+                  )}
+                >
+                  <div>
+                    <div className="text-[0.8125rem] font-medium text-fg">
+                      {edition.translator}
+                    </div>
+                    <p className="mt-0.5 text-[0.75rem] text-fg-subtle">
+                      {languageInfo(edition.language).nativeLabel}
+                      {edition.tag.includes("Cyrl")
+                        ? ` · ${t("settings.scriptCyrillic")}`
+                        : edition.tag.includes("Latn")
+                          ? ` · ${t("settings.scriptLatin")}`
+                          : ""}
+                    </p>
+                  </div>
+                  <Toggle
+                    checked={checked}
+                    // The last remaining translation cannot be turned off — the
+                    // reader always shows at least one.
+                    disabled={checked && selectedTranslations.length === 1}
+                    onCheckedChange={(on) => toggleTranslation(edition.key, on)}
+                    label={edition.translator}
+                  />
+                </div>
+              );
+            })}
           </CardBody>
         </Card>
 
@@ -275,6 +318,7 @@ export function Settings() {
                 label={t("settings.expandWords")}
               />
             </div>
+
           </CardBody>
         </Card>
 
@@ -397,8 +441,8 @@ export function Settings() {
 
         <Card>
           <CardHeader
-            title={t("settings.ollama")}
-            description={t("settings.ollamaDescription")}
+            title={t("settings.ai")}
+            description={t("settings.aiDescription")}
           />
           <CardBody className="space-y-3">
             <div
@@ -417,31 +461,19 @@ export function Settings() {
                   : (aiStatus.data?.error ?? t("settings.notConfigured"))}
             </div>
 
-            {isTauri() ? (
-              <div className="flex gap-2">
-                <Input
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={t("settings.apiKeyPlaceholder")}
-                  autoComplete="off"
-                />
-                <Button
-                  variant="primary"
-                  disabled={!apiKey.trim()}
-                  loading={saveKey.isPending}
-                  onClick={() => saveKey.mutate()}
-                >
-                  {t("common.save")}
-                </Button>
-              </div>
-            ) : (
+            {!hasAccess ? (
+              <p className="text-[0.75rem] leading-relaxed text-fg-subtle">
+                {t("settings.aiNoAccess")}
+              </p>
+            ) : !isTauri() ? (
               <p className="text-[0.75rem] leading-relaxed text-fg-subtle">
                 {t("settings.keyNeedsDesktop")}
               </p>
-            )}
+            ) : null}
           </CardBody>
         </Card>
+
+        {isAdmin ? <AiAdminCard /> : null}
 
         <Card>
           <CardHeader title={t("settings.account")} />

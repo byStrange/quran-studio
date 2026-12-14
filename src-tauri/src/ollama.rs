@@ -13,7 +13,11 @@ use std::time::Duration;
 use tauri::Manager;
 
 const DEFAULT_BASE_URL: &str = "https://ollama.com";
+const DEFAULT_CURIALY_BASE_URL: &str = "https://api.curialy.tech/v1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+/// Vision requests carry image data up and read a dense page, so they run well
+/// past the text timeout.
+const VISION_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// What we ask for unless the catalog says otherwise or `OLLAMA_MODEL` pins
 /// something else.
@@ -31,7 +35,7 @@ const MODEL_PREFERENCES: &[&str] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum AiError {
-    #[error("Ollama Cloud is not configured. Add OLLAMA_API_KEY in Settings or your .env file.")]
+    #[error("AI is not set up for this account. Ask an admin to grant you AI access.")]
     NotConfigured,
     #[error("network error talking to Ollama Cloud: {0}")]
     Network(String),
@@ -41,10 +45,10 @@ pub enum AiError {
     NoModel,
     #[error("unexpected response shape from Ollama Cloud")]
     BadResponse,
+    #[error("Ollama Cloud did not return the expected gloss JSON — it replied with something else. Try again. (got: {0})")]
+    BadGlossShape(String),
     #[error("the model's reply was cut off before it finished; try again")]
     Truncated,
-    #[error("could not persist the API key: {0}")]
-    Persist(String),
 }
 
 // Tauri commands must return a serializable error.
@@ -61,6 +65,45 @@ type AiResult<T> = Result<T, AiError>;
 #[derive(Default)]
 pub struct AiState {
     resolved_model: Mutex<Option<String>>,
+    /// Provider credentials handed over by the frontend after it fetched them
+    /// from Supabase (only accounts with AI access can). Held in memory only —
+    /// nothing is written to disk.
+    config: Mutex<Option<AiConfig>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// Ollama Cloud's native `/api/chat` surface.
+    Ollama,
+    /// Curialy AI, spoken to through its OpenAI-compatible `/v1` surface.
+    Curialy,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfig {
+    pub provider: Provider,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    pub api_key: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub vision_model: Option<String>,
+}
+
+impl AiConfig {
+    fn base_url(&self) -> String {
+        self.base_url
+            .as_deref()
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| match self.provider {
+                Provider::Ollama => DEFAULT_BASE_URL.to_string(),
+                Provider::Curialy => DEFAULT_CURIALY_BASE_URL.to_string(),
+            })
+    }
 }
 
 #[derive(Serialize)]
@@ -85,23 +128,29 @@ pub struct RukuSummary {
 
 // --- configuration ---------------------------------------------------------
 
-fn api_key() -> Option<String> {
-    std::env::var("OLLAMA_API_KEY")
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
         .ok()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
-fn base_url() -> String {
-    std::env::var("OLLAMA_BASE_URL")
-        .ok()
-        .map(|u| u.trim().trim_end_matches('/').to_string())
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
+/// The credentials in force: what the signed-in account was given through
+/// Supabase, else (development only) the `OLLAMA_*` environment variables.
+fn active_config(state: &AiState) -> Option<AiConfig> {
+    if let Some(cfg) = state.config.lock().ok().and_then(|c| c.clone()) {
+        return Some(cfg);
+    }
+    env_nonempty("OLLAMA_API_KEY").map(|api_key| AiConfig {
+        provider: Provider::Ollama,
+        base_url: env_nonempty("OLLAMA_BASE_URL"),
+        api_key,
+        model: env_nonempty("OLLAMA_MODEL"),
+        vision_model: env_nonempty("OLLAMA_VISION_MODEL"),
+    })
 }
 
-/// Where `ai_set_api_key` stores the key for bundled builds that have no
-/// project tree to read a `.env` from.
+/// Per-user `.env` location, read at startup as a development fallback.
 ///
 /// The path has to come from Tauri rather than from `XDG_CONFIG_HOME`/`HOME`:
 /// an Android app process is given neither, so a hand-built `~/.config` path
@@ -160,22 +209,22 @@ fn base_name(name: &str) -> &str {
 /// Resolves a usable hosted model, preferring an explicit `OLLAMA_MODEL`, then
 /// our preference list, then whatever the catalog lists first.
 async fn resolve_model(state: &AiState) -> AiResult<String> {
-    if let Ok(pinned) = std::env::var("OLLAMA_MODEL") {
-        let pinned = pinned.trim().to_string();
-        if !pinned.is_empty() {
-            return Ok(pinned);
-        }
+    let cfg = active_config(state).ok_or(AiError::NotConfigured)?;
+    if let Some(pinned) = cfg.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        return Ok(pinned.to_string());
     }
 
     if let Some(cached) = state.resolved_model.lock().ok().and_then(|m| m.clone()) {
         return Ok(cached);
     }
 
-    let key = api_key().ok_or(AiError::NotConfigured)?;
-    let url = format!("{}/api/tags", base_url());
+    let url = match cfg.provider {
+        Provider::Ollama => format!("{}/api/tags", cfg.base_url()),
+        Provider::Curialy => format!("{}/models", cfg.base_url()),
+    };
     let resp = client()?
         .get(&url)
-        .bearer_auth(&key)
+        .bearer_auth(&cfg.api_key)
         .send()
         .await
         .map_err(|e| AiError::Network(e.to_string()))?;
@@ -192,20 +241,39 @@ async fn resolve_model(state: &AiState) -> AiResult<String> {
         });
     }
 
-    let tags: TagsResponse = serde_json::from_str(&body).map_err(|_| AiError::BadResponse)?;
-    let names: Vec<String> = tags
-        .models
-        .into_iter()
-        .map(|m| if m.name.is_empty() { m.model } else { m.name })
-        .filter(|n| !n.is_empty())
-        .collect();
+    let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| AiError::BadResponse)?;
+    let names: Vec<String> = match cfg.provider {
+        Provider::Ollama => {
+            let tags: TagsResponse = serde_json::from_value(value).map_err(|_| AiError::BadResponse)?;
+            tags.models
+                .into_iter()
+                .map(|m| if m.name.is_empty() { m.model } else { m.name })
+                .filter(|n| !n.is_empty())
+                .collect()
+        }
+        // OpenAI shape: { "data": [ { "id": "..." } ] }
+        Provider::Curialy => value
+            .get("data")
+            .and_then(|d| d.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(|i| i.as_str()))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
 
-    let chosen = MODEL_PREFERENCES
-        .iter()
-        .find(|pref| names.iter().any(|n| base_name(n) == base_name(pref)))
-        .map(|s| s.to_string())
-        .or_else(|| names.first().cloned())
-        .ok_or(AiError::NoModel)?;
+    let chosen = match cfg.provider {
+        Provider::Ollama => MODEL_PREFERENCES
+            .iter()
+            .find(|pref| names.iter().any(|n| base_name(n) == base_name(pref)))
+            .map(|s| s.to_string())
+            .or_else(|| names.first().cloned()),
+        Provider::Curialy => names.first().cloned(),
+    }
+    .ok_or(AiError::NoModel)?;
 
     if let Ok(mut slot) = state.resolved_model.lock() {
         *slot = Some(chosen.clone());
@@ -219,6 +287,10 @@ async fn resolve_model(state: &AiState) -> AiResult<String> {
 struct ChatMessage<'a> {
     role: &'a str,
     content: &'a str,
+    /// Base64-encoded images (no `data:` URL prefix) for a vision model, as
+    /// Ollama's chat API takes them. Omitted entirely for the text generators.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -277,29 +349,97 @@ async fn chat_with(
     // summary of a twenty-paragraph tafsir passage is slow to read and write.
     timeout: Option<Duration>,
 ) -> AiResult<(String, String)> {
-    let key = api_key().ok_or(AiError::NotConfigured)?;
+    let cfg = active_config(state).ok_or(AiError::NotConfigured)?;
     let model = resolve_model(state).await?;
+    let content = send_chat(
+        &cfg,
+        &model,
+        system,
+        user,
+        None,
+        max_tokens,
+        temperature,
+        format,
+        timeout.unwrap_or(REQUEST_TIMEOUT),
+    )
+    .await?;
+    Ok((content, model))
+}
+
+/// One chat round trip against whichever provider is configured, returning the
+/// cleaned reply text. Ollama gets its native request (`images`, `format`,
+/// `options`); Curialy gets the OpenAI-compatible one (image parts,
+/// `response_format`, `max_tokens`).
+#[allow(clippy::too_many_arguments)]
+async fn send_chat(
+    cfg: &AiConfig,
+    model: &str,
+    system: &str,
+    user: &str,
+    images: Option<Vec<String>>,
+    max_tokens: u32,
+    temperature: f32,
+    format: Option<serde_json::Value>,
+    timeout: Duration,
+) -> AiResult<String> {
     let format_requested = format.is_some();
 
-    let request = ChatRequest {
-        model: &model,
-        messages: vec![
-            ChatMessage { role: "system", content: system },
-            ChatMessage { role: "user", content: user },
-        ],
-        stream: false,
-        options: ChatOptions { temperature, num_predict: max_tokens },
-        format,
+    let (url, payload) = match cfg.provider {
+        Provider::Ollama => {
+            let request = ChatRequest {
+                model,
+                messages: vec![
+                    ChatMessage { role: "system", content: system, images: None },
+                    ChatMessage { role: "user", content: user, images },
+                ],
+                stream: false,
+                options: ChatOptions { temperature, num_predict: max_tokens },
+                format,
+            };
+            (
+                format!("{}/api/chat", cfg.base_url()),
+                serde_json::to_value(&request).map_err(|_| AiError::BadResponse)?,
+            )
+        }
+        Provider::Curialy => {
+            let user_content = match images {
+                Some(images) => {
+                    let mut parts = vec![serde_json::json!({ "type": "text", "text": user })];
+                    for image in images {
+                        parts.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:image/jpeg;base64,{image}") }
+                        }));
+                    }
+                    serde_json::Value::Array(parts)
+                }
+                None => serde_json::Value::String(user.to_string()),
+            };
+            let mut body = serde_json::json!({
+                "model": model,
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user_content },
+                ],
+                "stream": false,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            });
+            if let Some(schema) = format {
+                body["response_format"] = serde_json::json!({
+                    "type": "json_schema",
+                    "json_schema": { "name": "reply", "schema": schema }
+                });
+            }
+            (format!("{}/chat/completions", cfg.base_url()), body)
+        }
     };
 
-    let mut builder = client()?
-        .post(format!("{}/api/chat", base_url()))
-        .bearer_auth(&key)
-        .json(&request);
-    if let Some(timeout) = timeout {
-        builder = builder.timeout(timeout);
-    }
-    let resp = builder
+    let resp = client()?
+        .post(url)
+        .bearer_auth(&cfg.api_key)
+        .timeout(timeout)
+        .json(&payload)
         .send()
         .await
         .map_err(|e| AiError::Network(e.to_string()))?;
@@ -313,23 +453,43 @@ async fn chat_with(
         return Err(AiError::Api { status: status.as_u16(), body: truncate(&body, 300) });
     }
 
-    let parsed: ChatResponse = serde_json::from_str(&body).map_err(|_| AiError::BadResponse)?;
+    let (content, truncated) = match cfg.provider {
+        Provider::Ollama => {
+            let parsed: ChatResponse =
+                serde_json::from_str(&body).map_err(|_| AiError::BadResponse)?;
+            (
+                parsed.message.map(|m| m.content),
+                parsed.done_reason.as_deref() == Some("length"),
+            )
+        }
+        Provider::Curialy => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&body).map_err(|_| AiError::BadResponse)?;
+            let choice = parsed.get("choices").and_then(|c| c.get(0));
+            (
+                choice
+                    .and_then(|c| c.get("message"))
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_str())
+                    .map(str::to_string),
+                choice.and_then(|c| c.get("finish_reason")).and_then(|r| r.as_str())
+                    == Some("length"),
+            )
+        }
+    };
     // A structured reply that ran out of tokens is half an object, which no
     // amount of extraction recovers. Saying so is more use to the reader (and
     // to whoever tunes the budget) than "unexpected response shape".
-    if format_requested && parsed.done_reason.as_deref() == Some("length") {
+    if format_requested && truncated {
         return Err(AiError::Truncated);
     }
-    let content = parsed
-        .message
-        .map(|m| m.content)
-        .ok_or(AiError::BadResponse)?;
+    let content = content.ok_or(AiError::BadResponse)?;
 
     let cleaned = clean_output(&content);
     if cleaned.is_empty() {
         return Err(AiError::BadResponse);
     }
-    Ok((cleaned, model))
+    Ok(cleaned)
 }
 
 /// Hosted reasoning models sometimes wrap output in `<think>` blocks or
@@ -352,30 +512,6 @@ fn clean_output(raw: &str) -> String {
     text.trim().to_string()
 }
 
-/// Rewrites one assignment in a `.env` body, leaving every other line alone —
-/// the file may also carry `OLLAMA_MODEL` or a hand-added setting.
-fn upsert_env_var(existing: &str, key: &str, value: &str) -> String {
-    let prefix = format!("{key}=");
-    let mut replaced = false;
-    let mut out: Vec<String> = existing
-        .lines()
-        .map(|line| {
-            if line.trim_start().starts_with(&prefix) {
-                replaced = true;
-                format!("{prefix}{value}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if !replaced {
-        out.push(format!("{prefix}{value}"));
-    }
-    let mut body = out.join("\n");
-    body.push('\n');
-    body
-}
-
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
@@ -393,56 +529,37 @@ fn truncate(s: &str, max: usize) -> String {
 
 // --- commands --------------------------------------------------------------
 
-#[tauri::command]
-pub async fn ai_status(state: tauri::State<'_, AiState>) -> Result<AiStatus, AiError> {
-    if api_key().is_none() {
-        return Ok(AiStatus { configured: false, model: None, error: None });
+async fn status_of(state: &AiState) -> AiStatus {
+    if active_config(state).is_none() {
+        return AiStatus { configured: false, model: None, error: None };
     }
-    match resolve_model(&state).await {
-        Ok(model) => Ok(AiStatus { configured: true, model: Some(model), error: None }),
-        Err(e) => Ok(AiStatus { configured: true, model: None, error: Some(e.to_string()) }),
+    match resolve_model(state).await {
+        Ok(model) => AiStatus { configured: true, model: Some(model), error: None },
+        Err(e) => AiStatus { configured: true, model: None, error: Some(e.to_string()) },
     }
 }
 
-/// Persists the key to the per-user config file and applies it to the running
-/// process, so Settings can configure AI without editing files by hand.
 #[tauri::command]
-pub async fn ai_set_api_key(
-    app: tauri::AppHandle,
+pub async fn ai_status(state: tauri::State<'_, AiState>) -> Result<AiStatus, AiError> {
+    Ok(status_of(&state).await)
+}
+
+/// Installs the provider credentials the frontend fetched from Supabase for a
+/// signed-in account with AI access (or clears them with `None` on sign-out).
+/// Memory only; nothing is persisted locally.
+#[tauri::command]
+pub async fn ai_set_config(
     state: tauri::State<'_, AiState>,
-    api_key: String,
+    config: Option<AiConfig>,
 ) -> Result<AiStatus, AiError> {
-    let trimmed = api_key.trim().to_string();
-    let path = user_config_path(&app).ok_or_else(|| {
-        AiError::Persist("could not determine a config directory".to_string())
-    })?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| AiError::Persist(e.to_string()))?;
+    let config = config.filter(|c| !c.api_key.trim().is_empty());
+    if let Ok(mut slot) = state.config.lock() {
+        *slot = config;
     }
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    std::fs::write(&path, upsert_env_var(&existing, "OLLAMA_API_KEY", &trimmed))
-        .map_err(|e| AiError::Persist(e.to_string()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    // SAFETY: single-threaded startup-style mutation; Tauri commands are
-    // serialized on the async runtime and nothing else reads env concurrently.
-    unsafe { std::env::set_var("OLLAMA_API_KEY", &trimmed) };
     if let Ok(mut slot) = state.resolved_model.lock() {
         *slot = None; // force re-discovery with the new credentials
     }
-
-    if trimmed.is_empty() {
-        return Ok(AiStatus { configured: false, model: None, error: None });
-    }
-    match resolve_model(&state).await {
-        Ok(model) => Ok(AiStatus { configured: true, model: Some(model), error: None }),
-        Err(e) => Ok(AiStatus { configured: true, model: None, error: Some(e.to_string()) }),
-    }
+    Ok(status_of(&state).await)
 }
 
 /// The language an explanation is written in.
@@ -576,6 +693,237 @@ pub async fn ai_generate_ruku_summary(
     let (summary, model_used) =
         chat(&state, &ruku_system(language, guidance), &prompt, 500).await?;
     Ok(RukuSummary { summary, model_used })
+}
+
+// --- word-by-word gloss extraction (vision) --------------------------------
+
+/// Like `chat_with`, but attaches image(s) to the user message and resolves a
+/// vision-capable model. Kept separate from `chat_with` so the text generators
+/// are untouched: this path always carries images, a longer timeout and a
+/// vision model, and a shared function would only be a pile of options.
+async fn chat_vision(
+    state: &AiState,
+    system: &str,
+    user: &str,
+    images: Vec<String>,
+    max_tokens: u32,
+    format: Option<serde_json::Value>,
+) -> AiResult<(String, String)> {
+    let cfg = active_config(state).ok_or(AiError::NotConfigured)?;
+    let model = match cfg.vision_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => m.to_string(),
+        None => resolve_model(state).await?,
+    };
+    // Low temperature: this is transcription, not composition.
+    let content = send_chat(
+        &cfg,
+        &model,
+        system,
+        user,
+        Some(images),
+        max_tokens,
+        0.1,
+        format,
+        VISION_TIMEOUT,
+    )
+    .await?;
+    Ok((content, model))
+}
+
+/// One Arabic word to be glossed, with the id it is known by in `quran_words`.
+/// The list is the scaffold: the model groups consecutive ids under one gloss,
+/// and the alignment back to the word rows is this list, not the model's own
+/// reading of the grid.
+#[derive(Deserialize)]
+pub struct ScaffoldWord {
+    pub id: i32,
+    pub arabic: String,
+}
+
+/// A phrase gloss over one or more consecutive scaffold words.
+///
+/// The printed Uzbek mushaf glosses runs of words, not single words, so the
+/// unit the model returns is a group: the ids it covers (in reading order) and
+/// the one gloss printed beneath them. A single-word gloss is a group of one.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ExtractedSegment {
+    pub ids: Vec<i32>,
+    pub gloss: String,
+}
+
+#[derive(Deserialize)]
+struct ExtractedSegments {
+    #[serde(default)]
+    segments: Vec<ExtractedSegment>,
+}
+
+fn gloss_extract_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "segments": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "ids": { "type": "array", "items": { "type": "integer" } },
+                        "gloss": { "type": "string" }
+                    },
+                    "required": ["ids", "gloss"]
+                }
+            }
+        },
+        "required": ["segments"]
+    })
+}
+
+fn gloss_extract_system(language: &str) -> String {
+    format!(
+        "You are transcribing a word-by-word translation from a photographed page of a printed \
+word-by-word Quran. You are given the exact list of Arabic words on the page, each with a numeric \
+id, in the Quran's reading order (right to left, line by line).\n\n\
+The key point: this book often prints ONE {language} gloss under a RUN of several Arabic words, not \
+one gloss per word. Your job is to group the ids the way the page groups them, and give each group \
+the single gloss printed beneath it.\n\n\
+Rules:\n\
+- Partition the ids into consecutive groups. Each group is one or more ids that are adjacent in the \
+list and that share a single printed {language} gloss on the page. A word glossed on its own is a \
+group of one.\n\
+- Every id appears in exactly one group. Keep the list's order; never reorder ids and never put a \
+non-adjacent id in a group.\n\
+- Transcribe each gloss exactly as printed, in the SAME SCRIPT as the page (if the page is Cyrillic, \
+keep it Cyrillic). Do not translate, transliterate, romanize, or correct it.\n\
+- If a run of words has no visible gloss on the page, give that group an empty string. Never invent \
+a translation.\n\
+- Ignore ayah-number medallions, the running paragraph translation, headers and page decoration — \
+only the small word-under-word glosses.\n\n\
+OUTPUT\n\
+Return JSON only — no prose, no explanation, no markdown fence:\n\
+{{\"segments\":[{{\"ids\":[1,2],\"gloss\":\"…\"}},{{\"ids\":[3],\"gloss\":\"…\"}}]}}\n\
+`ids` are from the list; `gloss` is the one transcription printed beneath that run."
+    )
+}
+
+/// Reshapes the model's groups into a clean ordered partition of the scaffold.
+///
+/// The alignment of record is our own word list, not the model's reply, so the
+/// reply is reconciled against it rather than trusted: every scaffold id ends up
+/// in exactly one segment, segments are runs of consecutive scaffold words, and
+/// each run takes the gloss of the model group its words fell into. A word the
+/// model did not place becomes a single-word segment with an empty gloss, for
+/// the contributor to fill. This way a model that groups loosely still yields a
+/// well-formed draft the merge/split UI can build on.
+fn reconcile_segments(words: &[ScaffoldWord], raw: &[ExtractedSegment]) -> Vec<ExtractedSegment> {
+    use std::collections::HashMap;
+    // Each known id -> the first model group that listed it.
+    let mut group_of: HashMap<i32, usize> = HashMap::new();
+    for (gi, seg) in raw.iter().enumerate() {
+        for &id in &seg.ids {
+            group_of.entry(id).or_insert(gi);
+        }
+    }
+
+    // A model group whose ids are not actually adjacent in the scaffold breaks
+    // into more than one run; only the first run carries the gloss, the rest
+    // start empty, so one gloss is never duplicated across separate segments.
+    let mut glossed: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut out: Vec<ExtractedSegment> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let group = group_of.get(&words[i].id).copied();
+        let mut j = i + 1;
+        match group {
+            Some(gi) => {
+                while j < words.len() && group_of.get(&words[j].id).copied() == Some(gi) {
+                    j += 1;
+                }
+                let gloss = if glossed.insert(gi) {
+                    raw[gi].gloss.trim().to_string()
+                } else {
+                    String::new()
+                };
+                out.push(ExtractedSegment {
+                    ids: words[i..j].iter().map(|w| w.id).collect(),
+                    gloss,
+                });
+            }
+            None => out.push(ExtractedSegment {
+                ids: vec![words[i].id],
+                gloss: String::new(),
+            }),
+        }
+        i = j;
+    }
+    out
+}
+
+/// Reads the {language} word-by-word glosses off photographed mushaf page(s).
+///
+/// `words` is the ordered scaffold the app built from `quran_words`; `images`
+/// are base64 (no `data:` prefix). The reply groups consecutive words that share
+/// one printed gloss; `reconcile_segments` aligns the groups back to the scaffold
+/// and the app lets the contributor adjust the groupings and correct the text
+/// before any are stored, so an imperfect read is a starting point, not a
+/// commitment.
+#[tauri::command]
+pub async fn ai_extract_glosses(
+    state: tauri::State<'_, AiState>,
+    words: Vec<ScaffoldWord>,
+    images: Vec<String>,
+    language: String,
+) -> Result<Vec<ExtractedSegment>, AiError> {
+    if words.is_empty() || images.is_empty() {
+        return Err(AiError::BadResponse);
+    }
+    let language = language_name(&language);
+
+    let list = words
+        .iter()
+        .map(|w| format!("{}\t{}", w.id, w.arabic))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt = format!(
+        "Group and transcribe the {language} word-by-word gloss for these {} Arabic words (id, then \
+the Arabic, tab-separated) from the attached page photo(s):\n\n{list}",
+        words.len()
+    );
+
+    // Budget generously per word: a gloss is a few words, but in Cyrillic each
+    // runs to several tokens, and the structured wrapper (ids + braces) adds
+    // more — too tight a cap makes the model stop mid-array, and a structured
+    // reply cut off at `length` is unrecoverable (half an object parses as
+    // nothing), so the whole read would be lost. A page's worth of words stays
+    // well under this ceiling; a range large enough to exceed it should be split
+    // across more passes, which the per-page workflow already nudges toward.
+    let budget = (words.len() as u32 * 48).clamp(1_024, 16_000);
+    let (content, _model_used) = chat_vision(
+        &state,
+        &gloss_extract_system(language),
+        &prompt,
+        images,
+        budget,
+        Some(gloss_extract_schema()),
+    )
+    .await?;
+
+    // `gloss_extract_schema` is sent as Ollama's `format`, but not every model
+    // honours it — some ignore the schema and reply in prose. So the prompt also
+    // asks for JSON outright, and a reply that still carries no locatable object
+    // is reported with a snippet of what did come back, rather than the opaque
+    // "unexpected response shape" that gave no clue which of the two failed.
+    let json = extract_json(&content)
+        .ok_or_else(|| AiError::BadGlossShape(truncate(&content, 200)))?;
+    let parsed: ExtractedSegments =
+        serde_json::from_str(json).map_err(|_| AiError::BadGlossShape(truncate(json, 200)))?;
+
+    let segments = reconcile_segments(&words, &parsed.segments);
+    // Every segment gloss empty means the read produced nothing — the same
+    // failure as a prose reply, worth reporting rather than returning a draft of
+    // blanks the contributor would have to fill from scratch anyway.
+    if segments.iter().all(|s| s.gloss.trim().is_empty()) {
+        return Err(AiError::BadGlossShape(truncate(json, 200)));
+    }
+    Ok(segments)
 }
 
 // --- knowledge quizzes -----------------------------------------------------
@@ -1694,9 +2042,455 @@ pub async fn ai_generate_tafsir_summary(
     Ok(TafsirSummary { summary, model_used })
 }
 
+// --- journey lessons ---------------------------------------------------------
+
+/// What a Journey stop teaches, written for a child.
+///
+/// The tafsir summary above is for the adult who has just read the passage:
+/// its points assume the vocabulary of tafsir and its questions can turn on a
+/// word's etymology. A Journey lesson is for a reader of eleven or fifteen who
+/// has read none of it and will not: the same source, but only what the ayahs
+/// of one stop say and ask of them, in sentences a child reads once.
+///
+/// It is held to the tafsir the same way the summary's narrations are. Every
+/// point and every question carries a `quote` copied from the passage, and one
+/// whose quote cannot be found there is dropped — which matters more here
+/// than anywhere, because this is the only form of the tafsir its reader will
+/// see, and they are in no position to notice an invention.
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct LessonPoint {
+    pub point: String,
+    #[serde(default)]
+    pub ayah: Option<i32>,
+    /// Where the tafsir says it, in the tafsir's own spelling.
+    pub quote: String,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct LessonQuestion {
+    pub question: String,
+    /// Exactly three, the right one at `answer`.
+    pub options: Vec<String>,
+    pub answer: usize,
+    /// One sentence shown after answering: why that is the answer.
+    pub why: String,
+    pub quote: String,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct JourneyLessonBody {
+    pub gist: String,
+    pub points: Vec<LessonPoint>,
+    pub questions: Vec<LessonQuestion>,
+}
+
+#[derive(Serialize)]
+pub struct JourneyLesson {
+    pub lesson: JourneyLessonBody,
+    pub model_used: String,
+}
+
+const LESSON_MAX_POINTS: usize = 4;
+const LESSON_MAX_QUESTIONS: usize = 3;
+const LESSON_OPTIONS: usize = 3;
+
+fn journey_lesson_system(
+    language: &str,
+    guidance: &str,
+    source_note: &str,
+    tafsir_name: &str,
+) -> String {
+    format!(
+        "ROLE\n\
+You are preparing a short lesson for a child of about eleven who has memorized some ayahs \
+of the Quran and recites them, but does not yet know what they are about. You are given \
+those ayahs and what the tafsir of {tafsir_name} says about them. From the tafsir you \
+write the few things the child should know about these ayahs, and questions to check \
+they understood.\n\n\
+GROUNDING — these rules come before everything else\n\
+1. Use only the tafsir text supplied. If the tafsir says it, you may say it in simpler \
+words; if it does not, leave it out — even if you know it to be true.\n\
+2. Add no hadith, ruling, story, name, number or detail that is not in the text.\n\
+3. Simplify the wording, never the meaning. If a point cannot be said simply without \
+changing what the tafsir says, choose a different point.\n\
+4. Stay with the ayahs named. The tafsir text may run on to later ayahs; ignore those \
+parts.\n\n\
+WRITING FOR A CHILD\n\
+- Short sentences, everyday words. No scholarly terms, no chains of narrators, no \
+discussion of grammar or of differing opinions.\n\
+- Speak about what the ayahs mean and what they ask of the one reciting them.\n\
+- Respectful and plain. No baby talk, no exclamation marks, no emoji.\n\
+- Do not frighten: where the tafsir describes punishment, say what was done and why in \
+one calm sentence.\n\n\
+GIST\n\
+One sentence, at most twenty words: what these ayahs are about.\n\n\
+POINTS\n\
+- Three or four points, the most important first.\n\
+- Each is one thing worth knowing: who is speaking or spoken to, what a phrase means, \
+what happened, what we are asked to do. One or two short sentences, at most thirty \
+words.\n\
+- Set `ayah` to the ayah number the point is about when it is about one ayah; otherwise \
+null.\n\
+- `quote`: six to fifteen consecutive words copied character for character from the \
+tafsir, from the place this point comes from, in the tafsir's own language and script. \
+Do not translate it and do not shorten it with '…'.\n\n\
+QUESTIONS\n\
+- Three questions, each about one of the points, answerable by a child who read the \
+points.\n\
+- `options`: exactly three short answers, at most twelve words each. Exactly one is \
+right. The two wrong ones must be clearly wrong to someone who read the points, but \
+not silly, and must never say anything untrue or disrespectful about Allah, the \
+prophets or the Quran — make them wrong by being about a different thing, not by \
+being a false belief.\n\
+- `answer`: the position of the right option, 0, 1 or 2. Vary it between questions.\n\
+- `why`: one short sentence saying why, as the tafsir explains it.\n\
+- `quote`: as for a point — six to fifteen words copied verbatim from the tafsir where \
+the answer is found.\n\
+- Do not ask about the origin of a word, about a narrator, or for a number or name \
+that the points did not mention.\n\n\
+LANGUAGE\n\
+Write everything except `quote` and quoted Arabic in {language}.{guidance}{source_note}\n\n\
+OUTPUT\n\
+Return JSON only — no explanation, no markdown fence:\n\
+{{\"gist\":\"…\",\"points\":[{{\"point\":\"…\",\"ayah\":null,\"quote\":\"…\"}}],\
+\"questions\":[{{\"question\":\"…\",\"options\":[\"…\",\"…\",\"…\"],\"answer\":0,\
+\"why\":\"…\",\"quote\":\"…\"}}]}}\n\n\
+BEFORE YOU ANSWER, check:\n\
+- Is every point and every right answer actually in the supplied tafsir?\n\
+- Is every `quote` copied verbatim from it?\n\
+- Would an eleven-year-old understand every sentence on first reading?\n\
+- Is everything but the quotes and Arabic in {language}?"
+    )
+}
+
+fn journey_lesson_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "gist": { "type": "string" },
+            "points": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "point": { "type": "string" },
+                        "ayah": { "type": ["integer", "null"] },
+                        "quote": { "type": "string" }
+                    },
+                    "required": ["point", "ayah", "quote"]
+                }
+            },
+            "questions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string" },
+                        "options": { "type": "array", "items": { "type": "string" } },
+                        "answer": { "type": "integer" },
+                        "why": { "type": "string" },
+                        "quote": { "type": "string" }
+                    },
+                    "required": ["question", "options", "answer", "why", "quote"]
+                }
+            }
+        },
+        "required": ["gist", "points", "questions"]
+    })
+}
+
+/// Reads a lesson reply field by field, taking what it can — the same
+/// tolerance, for the same reason, as `summary_from_value`.
+fn lesson_from_value(value: &serde_json::Value) -> JourneyLessonBody {
+    use serde_json::Value;
+
+    fn text(value: Option<&Value>) -> String {
+        match value {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        }
+    }
+    fn number(value: Option<&Value>) -> Option<i64> {
+        match value {
+            Some(Value::Number(n)) => n.as_i64(),
+            Some(Value::String(s)) => s.trim().parse().ok(),
+            _ => None,
+        }
+    }
+    fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+        value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    JourneyLessonBody {
+        gist: text(value.get("gist")),
+        points: list(value, "points")
+            .iter()
+            .map(|p| LessonPoint {
+                point: text(p.get("point")),
+                ayah: number(p.get("ayah")).and_then(|n| i32::try_from(n).ok()),
+                quote: text(p.get("quote")),
+            })
+            .collect(),
+        questions: list(value, "questions")
+            .iter()
+            .map(|q| LessonQuestion {
+                question: text(q.get("question")),
+                options: list(q, "options").iter().map(|o| text(Some(o))).collect(),
+                // An answer that is missing or negative becomes an index no
+                // option has, and the question is dropped by validation.
+                answer: number(q.get("answer"))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(usize::MAX),
+                why: text(q.get("why")),
+                quote: text(q.get("quote")),
+            })
+            .collect(),
+    }
+}
+
+/// Tidies a generated lesson and drops what cannot be trusted.
+///
+/// A point or question stays only if its `quote` is found in the tafsir. A
+/// question must also be well formed — three distinct options, one of them
+/// marked — because a malformed one is not a harder question, it is a broken
+/// screen in front of a child. None when nothing usable is left.
+fn validate_lesson(
+    mut body: JourneyLessonBody,
+    content: &str,
+    ayah_start: i32,
+    ayah_end: i32,
+) -> Option<JourneyLessonBody> {
+    body.gist = body.gist.trim().to_string();
+
+    body.points = body
+        .points
+        .into_iter()
+        .filter_map(|mut p| {
+            p.point = p.point.trim().to_string();
+            if p.point.is_empty() {
+                return None;
+            }
+            p.quote = locate_prose(content, &p.quote)?;
+            p.ayah = p.ayah.filter(|a| (ayah_start..=ayah_end).contains(a));
+            Some(p)
+        })
+        .take(LESSON_MAX_POINTS)
+        .collect();
+
+    body.questions = body
+        .questions
+        .into_iter()
+        .filter_map(|mut q| {
+            q.question = q.question.trim().to_string();
+            q.why = q.why.trim().to_string();
+            q.options = q.options.iter().map(|o| o.trim().to_string()).collect();
+            if q.question.is_empty()
+                || q.options.len() != LESSON_OPTIONS
+                || q.options.iter().any(String::is_empty)
+                || q.answer >= LESSON_OPTIONS
+            {
+                return None;
+            }
+            // Two options that read the same make the question unanswerable.
+            for (i, option) in q.options.iter().enumerate() {
+                if q.options[..i].iter().any(|other| other.to_lowercase() == option.to_lowercase()) {
+                    return None;
+                }
+            }
+            q.quote = locate_prose(content, &q.quote)?;
+            Some(q)
+        })
+        .take(LESSON_MAX_QUESTIONS)
+        .collect();
+
+    if body.gist.is_empty() || body.points.is_empty() {
+        return None;
+    }
+    Some(body)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn ai_generate_journey_lesson(
+    state: tauri::State<'_, AiState>,
+    tafsir_name: String,
+    surah_name: String,
+    surah_number: i32,
+    ayah_start: i32,
+    ayah_end: i32,
+    // The ayahs themselves, one per line as "N. translation", so the model
+    // knows which part of a longer tafsir passage the lesson is about.
+    ayahs: String,
+    content: String,
+    language: String,
+) -> Result<JourneyLesson, AiError> {
+    generate_journey_lesson(
+        &state,
+        &tafsir_name,
+        &surah_name,
+        surah_number,
+        ayah_start,
+        ayah_end,
+        &ayahs,
+        &content,
+        &language,
+    )
+    .await
+}
+
+/// The command's body, apart from the command so a test can call it without a
+/// running app.
+#[allow(clippy::too_many_arguments)]
+async fn generate_journey_lesson(
+    state: &AiState,
+    tafsir_name: &str,
+    surah_name: &str,
+    surah_number: i32,
+    ayah_start: i32,
+    ayah_end: i32,
+    ayahs: &str,
+    content: &str,
+    language: &str,
+) -> Result<JourneyLesson, AiError> {
+    let content = prepare_tafsir(content);
+    if content.trim().is_empty() {
+        return Err(AiError::BadResponse);
+    }
+    let guidance = language_guidance(language);
+    let source_note = tafsir_source_note(language);
+    let reminder = tafsir_script_reminder(language);
+    let language = language_name(language);
+    let tafsir_name = tafsir_name.trim();
+
+    let range = if ayah_start == ayah_end {
+        format!("{surah_number}:{ayah_start}")
+    } else {
+        format!("{surah_number}:{ayah_start}-{ayah_end}")
+    };
+    let prompt = format!(
+        "Surah {surah_name}, ayahs {range}.\n\n\
+         THE AYAHS:\n{ayahs}\n\n\
+         TAFSIR of {tafsir_name}:\n{content}\n\n\
+         Write the lesson for a child about ayahs {range} only, in {language}.{reminder}",
+        ayahs = ayahs.trim(),
+    );
+
+    let (reply, model_used) = chat_with(
+        state,
+        &journey_lesson_system(language, guidance, source_note, tafsir_name),
+        &prompt,
+        4_000,
+        0.3,
+        Some(journey_lesson_schema()),
+        Some(SUMMARY_TIMEOUT),
+    )
+    .await?;
+
+    let json = extract_json(&reply).ok_or(AiError::BadResponse)?;
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|_| AiError::BadResponse)?;
+    let lesson = validate_lesson(lesson_from_value(&value), &content, ayah_start, ayah_end)
+        .ok_or(AiError::BadResponse)?;
+
+    Ok(JourneyLesson { lesson, model_used })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LESSON_TAFSIR: &str = "Allah the Exalted commands His Messenger to seek refuge with the \
+Lord of the daybreak. Ibn Abbas said that al-falaq means the morning. He is to seek refuge \
+from the evil of everything that Allah has created.";
+
+    fn lesson_value(answer: serde_json::Value, quote: &str) -> serde_json::Value {
+        serde_json::json!({
+            "gist": " We ask Allah to protect us. ",
+            "points": [
+                { "point": "Al-falaq means the morning.", "ayah": "1",
+                  "quote": "Ibn Abbas said that al-falaq means the morning" },
+                { "point": "Made up.", "ayah": 2, "quote": "this sentence is nowhere in the tafsir at all" },
+                { "point": "We ask for safety from harm.", "ayah": 9,
+                  "quote": "seek refuge from the evil of everything that Allah has created" }
+            ],
+            "questions": [
+                { "question": "What does al-falaq mean?", "options": ["The night", "The morning", "The sea"],
+                  "answer": answer, "why": "Ibn Abbas said so.", "quote": quote }
+            ]
+        })
+    }
+
+    #[test]
+    fn lesson_keeps_only_what_the_tafsir_says() {
+        let value = lesson_value(serde_json::json!(1), "al-falaq means the morning. He is to seek refuge");
+        let lesson = validate_lesson(lesson_from_value(&value), LESSON_TAFSIR, 1, 5).unwrap();
+        assert_eq!(lesson.gist, "We ask Allah to protect us.");
+        // The invented point is gone; a string ayah is read; one outside the stop is cleared.
+        assert_eq!(lesson.points.len(), 2);
+        assert_eq!(lesson.points[0].ayah, Some(1));
+        assert_eq!(lesson.points[1].ayah, None);
+        assert_eq!(lesson.questions.len(), 1);
+        assert_eq!(lesson.questions[0].answer, 1);
+    }
+
+    #[test]
+    fn lesson_drops_a_question_it_cannot_stand_behind() {
+        // The answer index points at no option.
+        let value = lesson_value(serde_json::json!(3), "Ibn Abbas said that al-falaq means the morning");
+        let lesson = validate_lesson(lesson_from_value(&value), LESSON_TAFSIR, 1, 5).unwrap();
+        assert!(lesson.questions.is_empty());
+        // The quote is not in the tafsir.
+        let value = lesson_value(serde_json::json!(1), "a quotation that the tafsir does not contain");
+        let lesson = validate_lesson(lesson_from_value(&value), LESSON_TAFSIR, 1, 5).unwrap();
+        assert!(lesson.questions.is_empty());
+        // Two options that read the same.
+        let mut value = lesson_value(serde_json::json!(1), "Ibn Abbas said that al-falaq means the morning");
+        value["questions"][0]["options"] = serde_json::json!(["The morning", "the morning", "The sea"]);
+        let lesson = validate_lesson(lesson_from_value(&value), LESSON_TAFSIR, 1, 5).unwrap();
+        assert!(lesson.questions.is_empty());
+    }
+
+    /// Writes one real lesson and prints it, for reading a prompt change by eye.
+    ///
+    /// Ignored by default: it needs a key and spends tokens. Run with
+    /// `OLLAMA_API_KEY=… LESSON_TAFSIR=tafsir.txt LESSON_AYAHS=ayahs.txt
+    /// LESSON_SPEC="113 1 5 uz Falaq" cargo test --lib journey_lesson_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn journey_lesson_live() {
+        let read = |key: &str| std::fs::read_to_string(std::env::var(key).unwrap()).unwrap();
+        let spec = std::env::var("LESSON_SPEC").unwrap();
+        let parts: Vec<&str> = spec.split_whitespace().collect();
+        let state = AiState::default();
+        let result = tauri::async_runtime::block_on(generate_journey_lesson(
+            &state,
+            "Ibn Kathir",
+            parts[4],
+            parts[0].parse().unwrap(),
+            parts[1].parse().unwrap(),
+            parts[2].parse().unwrap(),
+            &read("LESSON_AYAHS"),
+            &read("LESSON_TAFSIR"),
+            parts[3],
+        ));
+        match result {
+            Ok(lesson) => {
+                println!("model: {}", lesson.model_used);
+                println!("{}", serde_json::to_string_pretty(&lesson.lesson).unwrap());
+            }
+            Err(error) => panic!("no usable lesson came back: {error}"),
+        }
+    }
+
+    #[test]
+    fn lesson_with_no_grounded_point_is_refused() {
+        let value = serde_json::json!({
+            "gist": "Something.",
+            "points": [{ "point": "Invented.", "ayah": null, "quote": "words that are not in the passage anywhere" }],
+            "questions": []
+        });
+        assert!(validate_lesson(lesson_from_value(&value), LESSON_TAFSIR, 1, 5).is_none());
+    }
 
     fn item(verse_id: i32, excerpt: &str) -> TafsirQuizItem {
         TafsirQuizItem {
@@ -1817,5 +2611,55 @@ mod tests {
     #[test]
     fn heading_markers_are_stripped() {
         assert_eq!(prepare_tafsir("### Heading\n\nBody"), "Heading\n\nBody");
+    }
+
+    fn scaffold(ids: &[i32]) -> Vec<ScaffoldWord> {
+        ids.iter().map(|&id| ScaffoldWord { id, arabic: String::new() }).collect()
+    }
+
+    fn seg(ids: &[i32], gloss: &str) -> ExtractedSegment {
+        ExtractedSegment { ids: ids.to_vec(), gloss: gloss.into() }
+    }
+
+    #[test]
+    fn reconcile_groups_consecutive_ids_under_one_gloss() {
+        let words = scaffold(&[10, 11, 12, 13]);
+        let raw = vec![seg(&[10, 11, 12], "phrase"), seg(&[13], "last")];
+        let out = reconcile_segments(&words, &raw);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].ids, vec![10, 11, 12]);
+        assert_eq!(out[0].gloss, "phrase");
+        assert_eq!(out[1].ids, vec![13]);
+    }
+
+    #[test]
+    fn reconcile_covers_every_id_once_even_when_model_skips_some() {
+        let words = scaffold(&[1, 2, 3, 4]);
+        // Model grouped 2+3 and ignored 1 and 4 entirely.
+        let raw = vec![seg(&[2, 3], "mid")];
+        let out = reconcile_segments(&words, &raw);
+        let covered: Vec<i32> = out.iter().flat_map(|s| s.ids.clone()).collect();
+        assert_eq!(covered, vec![1, 2, 3, 4]);
+        // The ungrouped words become empty singletons; the group keeps its gloss.
+        assert_eq!(out[0].ids, vec![1]);
+        assert!(out[0].gloss.is_empty());
+        assert_eq!(out[1].ids, vec![2, 3]);
+        assert_eq!(out[1].gloss, "mid");
+        assert!(out[2].gloss.is_empty());
+    }
+
+    #[test]
+    fn reconcile_keeps_scaffold_order_and_does_not_duplicate_gloss() {
+        let words = scaffold(&[1, 2, 3]);
+        // A non-adjacent group splits into runs in scaffold order; the gloss
+        // rides only the first run so it is never duplicated.
+        let raw = vec![seg(&[3, 1], "x")];
+        let out = reconcile_segments(&words, &raw);
+        let covered: Vec<i32> = out.iter().flat_map(|s| s.ids.clone()).collect();
+        assert_eq!(covered, vec![1, 2, 3]);
+        assert_eq!(out[0].ids, vec![1]);
+        assert_eq!(out[0].gloss, "x");
+        assert!(out[1].gloss.is_empty()); // id 2, ungrouped
+        assert!(out[2].gloss.is_empty()); // id 3, second run of the same group
     }
 }

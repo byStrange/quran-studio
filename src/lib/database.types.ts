@@ -389,6 +389,7 @@ export type Database = {
           translation_en: string
           translation_ru: string | null
           translation_uz: string | null
+          translation_uz_mansur: string | null
         }
         Insert: {
           arabic_text: string
@@ -402,6 +403,7 @@ export type Database = {
           translation_en: string
           translation_ru?: string | null
           translation_uz?: string | null
+          translation_uz_mansur?: string | null
         }
         Update: {
           arabic_text?: string
@@ -415,6 +417,7 @@ export type Database = {
           translation_en?: string
           translation_ru?: string | null
           translation_uz?: string | null
+          translation_uz_mansur?: string | null
         }
         Relationships: [
           {
@@ -423,6 +426,140 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "quran_surahs"
             referencedColumns: ["number"]
+          },
+        ]
+      }
+      gloss_uz_batches: {
+        Row: {
+          ayah_end: number
+          ayah_start: number
+          id: string
+          note: string | null
+          reviewed_at: string | null
+          reviewed_by: string | null
+          status: string
+          submitted_at: string
+          submitted_by: string
+          surah_number: number
+        }
+        Insert: {
+          ayah_end: number
+          ayah_start: number
+          id?: string
+          note?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          status?: string
+          submitted_at?: string
+          submitted_by: string
+          surah_number: number
+        }
+        Update: {
+          ayah_end?: number
+          ayah_start?: number
+          id?: string
+          note?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          status?: string
+          submitted_at?: string
+          submitted_by?: string
+          surah_number?: number
+        }
+        Relationships: []
+      }
+      gloss_uz_contributors: {
+        Row: {
+          added_at: string
+          can_review: boolean
+          note: string | null
+          user_id: string
+        }
+        Insert: {
+          added_at?: string
+          can_review?: boolean
+          note?: string | null
+          user_id: string
+        }
+        Update: {
+          added_at?: string
+          can_review?: boolean
+          note?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      gloss_uz_segments: {
+        Row: {
+          end_position: number
+          gloss: string
+          id: number
+          start_position: number
+          verse_id: number
+        }
+        Insert: {
+          end_position: number
+          gloss: string
+          id?: number
+          start_position: number
+          verse_id: number
+        }
+        Update: {
+          end_position?: number
+          gloss?: string
+          id?: number
+          start_position?: number
+          verse_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gloss_uz_segments_verse_id_fkey"
+            columns: ["verse_id"]
+            isOneToOne: false
+            referencedRelation: "quran_verses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      gloss_uz_submissions: {
+        Row: {
+          batch_id: string
+          end_position: number
+          id: number
+          proposed_gloss: string
+          start_position: number
+          verse_id: number
+        }
+        Insert: {
+          batch_id: string
+          end_position: number
+          id?: number
+          proposed_gloss: string
+          start_position: number
+          verse_id: number
+        }
+        Update: {
+          batch_id?: string
+          end_position?: number
+          id?: number
+          proposed_gloss?: string
+          start_position?: number
+          verse_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gloss_uz_submissions_batch_id_fkey"
+            columns: ["batch_id"]
+            isOneToOne: false
+            referencedRelation: "gloss_uz_batches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "gloss_uz_submissions_verse_id_fkey"
+            columns: ["verse_id"]
+            isOneToOne: false
+            referencedRelation: "quran_verses"
+            referencedColumns: ["id"]
           },
         ]
       }
@@ -706,6 +843,47 @@ export type Database = {
           },
         ]
       }
+      journey_ai_lesson: {
+        Row: {
+          ayah_end: number
+          ayah_start: number
+          edition: string
+          generated_at: string
+          language: string
+          lesson: Json
+          model_used: string
+          surah_number: number
+        }
+        Insert: {
+          ayah_end: number
+          ayah_start: number
+          edition: string
+          generated_at?: string
+          language: string
+          lesson: Json
+          model_used: string
+          surah_number: number
+        }
+        Update: {
+          ayah_end?: number
+          ayah_start?: number
+          edition?: string
+          generated_at?: string
+          language?: string
+          lesson?: Json
+          model_used?: string
+          surah_number?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "journey_ai_lesson_edition_fkey"
+            columns: ["edition"]
+            isOneToOne: false
+            referencedRelation: "tafsir_editions"
+            referencedColumns: ["slug"]
+          },
+        ]
+      }
       tafsir_ai_summary: {
         Row: {
           ayah_start: number
@@ -770,6 +948,32 @@ export type Database = {
           sort_order?: number
         }
         Relationships: []
+      }
+      mistake_verses: {
+        Row: {
+          marked_at: string
+          user_id: string
+          verse_id: number
+        }
+        Insert: {
+          marked_at?: string
+          user_id: string
+          verse_id: number
+        }
+        Update: {
+          marked_at?: string
+          user_id?: string
+          verse_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mistake_verses_verse_id_fkey"
+            columns: ["verse_id"]
+            isOneToOne: false
+            referencedRelation: "quran_verses"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       tafsir_read_verses: {
         Row: {
@@ -1111,6 +1315,61 @@ export type Database = {
           verse_count: number
           words_learned_count: number
         }[]
+      }
+      approve_gloss_batch: { Args: { p_batch: string }; Returns: number }
+      ai_access_status: {
+        Args: never
+        Returns: { has_access: boolean; is_admin: boolean }[]
+      }
+      get_ai_config: {
+        Args: never
+        Returns: {
+          provider: string
+          api_key: string
+          base_url: string | null
+          model: string | null
+          vision_model: string | null
+        }[]
+      }
+      admin_list_ai_providers: {
+        Args: never
+        Returns: {
+          provider: string
+          has_key: boolean
+          base_url: string | null
+          model: string | null
+          vision_model: string | null
+          is_active: boolean
+        }[]
+      }
+      admin_save_ai_provider: {
+        Args: {
+          p_provider: string
+          p_api_key: string
+          p_base_url: string
+          p_model: string
+          p_vision_model: string
+          p_is_active: boolean
+        }
+        Returns: undefined
+      }
+      admin_delete_ai_provider: { Args: { p_provider: string }; Returns: undefined }
+      admin_list_ai_users: {
+        Args: never
+        Returns: { user_id: string; email: string; has_access: boolean; is_admin: boolean }[]
+      }
+      admin_set_ai_access: {
+        Args: { p_user: string; p_granted: boolean }
+        Returns: undefined
+      }
+      gloss_contributor_status: {
+        Args: never
+        Returns: { is_contributor: boolean; can_review: boolean }[]
+      }
+      reject_gloss_batch: { Args: { p_batch: string; p_note?: string }; Returns: undefined }
+      submit_gloss_uz: {
+        Args: { p_surah: number; p_start: number; p_end: number; p_rows: Json }
+        Returns: string
       }
       set_word_glosses_ru: { Args: { p_rows: Json }; Returns: number }
       set_words_status: {
