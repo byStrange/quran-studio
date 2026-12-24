@@ -21,6 +21,7 @@
 import { supabase } from "@/lib/supabase";
 import type { MushafGlyph, MushafLine } from "@/lib/mushaf";
 import type {
+  GlossSegment,
   RecitationFile,
   Reciter,
   Ruku,
@@ -181,6 +182,15 @@ export const local = {
     return new Map(
       rows.sort((a, b) => a.ayah_number - b.ayah_number).map((row) => [row.ayah_number, row.id]),
     );
+  },
+
+  /** Absent from packs downloaded before the Uzbek glosses were part of one. */
+  async uzbekGlosses(surahNumber: number): Promise<GlossSegment[] | undefined> {
+    if (!(await installed("quran"))) return undefined;
+    const rows = await kvGet<GlossSegment[]>("table:gloss_uz_segments");
+    if (!rows) return undefined;
+    const ids = new Set((await local.surahVerseIds(surahNumber))?.values());
+    return rows.filter((row) => ids.has(row.verse_id));
   },
 
   async versesById(ids: readonly number[]): Promise<VerseWithWords[] | undefined> {
@@ -373,14 +383,15 @@ async function pagesOf(table: string, pageSize = PAGE, filter?: (q: any) => any)
 export async function downloadQuranPack(onProgress: OnProgress, signal?: AbortSignal) {
   // The small tables are one request each; the big ones are counted first so
   // the bar moves evenly rather than jumping at the end.
-  const [verses, words, lines, glyphs, files] = await Promise.all([
+  const [verses, words, lines, glyphs, files, glosses] = await Promise.all([
     pagesOf("quran_verses"),
     pagesOf("quran_words"),
     pagesOf("quran_mushaf_lines"),
     pagesOf("quran_mushaf_glyphs"),
     pagesOf("recitation_files"),
+    pagesOf("gloss_uz_segments"),
   ]);
-  const progress = { done: 0, total: 4 + verses + words + lines + glyphs + files + 1 };
+  const progress = { done: 0, total: 4 + verses + words + lines + glyphs + files + glosses + 1 };
   const tick = () => {
     progress.done += 1;
     onProgress({ ...progress });
@@ -409,6 +420,10 @@ export async function downloadQuranPack(onProgress: OnProgress, signal?: AbortSi
   });
   const verseRows = await fetchAll<VerseWithWords>("quran_verses", "id", { signal, onPage: tick });
   const wordRows = await fetchAll<Word>("quran_words", "id", { signal, onPage: tick });
+  const glossRows = await fetchAll<GlossSegment>("gloss_uz_segments", "id", {
+    signal,
+    onPage: tick,
+  });
   const lineRows = await fetchAll<MushafLine>("quran_mushaf_lines", "page_number", {
     signal,
     onPage: tick,
@@ -464,6 +479,7 @@ export async function downloadQuranPack(onProgress: OnProgress, signal?: AbortSi
   await kvSet("table:tafsir_editions", editions);
   await kvSet("table:reciters", reciters);
   await kvSet("table:recitation_files", recitationFiles);
+  await kvSet("table:gloss_uz_segments", glossRows);
   tick();
 
   await setPack("quran", {
@@ -512,7 +528,7 @@ export async function removePack(id: PackId) {
   if (id === "quran") {
     await clearStore("verses");
     await clearStore("mushaf");
-    for (const table of ["surahs", "rukus", "tafsir_editions", "reciters", "recitation_files"]) {
+    for (const table of ["surahs", "rukus", "tafsir_editions", "reciters", "recitation_files", "gloss_uz_segments"]) {
       await kvDelete(`table:${table}`);
     }
   } else {

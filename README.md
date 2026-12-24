@@ -157,6 +157,7 @@ The tool then appears in the sidebar for those accounts only, in the desktop app
 | `pnpm seed:tafsir` | Re-import just the tafsir editions |
 | `pnpm seed:translation-ru` | Import the Russian verse translation (Kuliev) |
 | `pnpm seed:translation-uz` | Import the Uzbek verse translation (Muhammad Sodiq, Latin) |
+| `pnpm seed:wbw-uz <file>` | Import Uzbek word-by-word glosses from `scripts/seed/data` |
 | `pnpm seed:translation-uz-mansur` | Import the Uzbek verse translation (Alouddin Mansur, Cyrillic) |
 | `pnpm seed:wbw-ru` | Import the Russian word-by-word glosses |
 | `pnpm seed:mushaf` | Import the 604-page Madani mushaf layout |

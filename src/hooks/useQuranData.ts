@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabase";
 import { local, offlineFirst } from "@/lib/offline/packs";
-import type { Ruku, Surah, TafsirEdition, TafsirEntry, VerseWithWords } from "@/lib/types";
+import type { GlossSegment, Ruku, Surah, TafsirEdition, TafsirEntry, VerseWithWords } from "@/lib/types";
 
 /**
  * Quran content never changes after seeding, so it is cached aggressively.
@@ -98,6 +98,53 @@ export function useRukuVerses(rukuNumber: number | null) {
           })) as VerseWithWords[];
         },
       );
+    },
+  });
+}
+
+/** The REST layer's row cap; Al-Baqarah has more segments than one page holds. */
+const SEGMENT_PAGE = 1000;
+
+/**
+ * The Uzbek glosses of a surah, by verse id.
+ *
+ * Kept apart from the verses because, unlike them, this corpus is still
+ * growing: it is read network-first and goes stale, so newly added glosses
+ * reach a reader who already has the surah cached or the Quran downloaded.
+ * The downloaded copy answers only when the network does not.
+ */
+export function useUzbekGlosses(surahNumber: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ["gloss-uz-segments", surahNumber],
+    enabled,
+    staleTime: 60 * 60 * 1000,
+    networkMode: "always",
+    queryFn: async (): Promise<Map<number, GlossSegment[]>> => {
+      const rows: GlossSegment[] = [];
+      try {
+        for (;;) {
+          const { data, error } = await supabase
+            .from("gloss_uz_segments")
+            .select("*, verse:quran_verses!inner(surah_number)")
+            .eq("verse.surah_number", surahNumber)
+            .order("id")
+            .range(rows.length, rows.length + SEGMENT_PAGE - 1);
+          if (error) throw error;
+          rows.push(...data.map(({ verse: _verse, ...segment }) => segment));
+          if (data.length < SEGMENT_PAGE) break;
+        }
+      } catch (error) {
+        const stored = await local.uzbekGlosses(surahNumber).catch(() => undefined);
+        if (!stored) throw error;
+        rows.splice(0, rows.length, ...stored);
+      }
+      const byVerse = new Map<number, GlossSegment[]>();
+      for (const row of rows) {
+        const list = byVerse.get(row.verse_id);
+        if (list) list.push(row);
+        else byVerse.set(row.verse_id, [row]);
+      }
+      return byVerse;
     },
   });
 }

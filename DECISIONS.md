@@ -1059,6 +1059,15 @@ no prose, and the meaning tied to the *sound* of each word.
   single word, and the old column only ever smeared one across the run). The
   model proposes the grouping, the backend reconciles it into a clean partition
   of the scaffold, and the contributor adjusts it (merge/split) before submit.
+- **The reader prints one gloss per run.** `InterlinearText` groups the words by
+  segment and draws a rule as wide as the run, since the gloss alone does not say
+  which words it covers. Words with no segment show the English gloss. Segments
+  load separately from the verses, network-first, because this corpus still grows
+  while verses are cached for good; the offline Quran pack carries a copy.
+- **A whole juz can be imported at once.** `pnpm seed:wbw-uz` loads a file
+  transcribed from page photographs outside the app. It uses the service role,
+  so it bypasses the review queue; it refuses ranges that do not match
+  `quran_words` and will not overwrite differing live segments unasked.
 - **A review queue, not direct writes.** Contributions land in a staging pair
   (`gloss_uz_batches` / `gloss_uz_submissions`) and reach the live
   `gloss_uz_segments` only when a reviewer approves the batch — scripture-adjacent

@@ -9,6 +9,8 @@ export type Surah = Tables["quran_surahs"]["Row"];
 export type Verse = Tables["quran_verses"]["Row"];
 export type Ruku = Tables["quran_rukus"]["Row"];
 export type Word = Tables["quran_words"]["Row"];
+/** One printed Uzbek gloss and the run of word positions it covers. */
+export type GlossSegment = Tables["gloss_uz_segments"]["Row"];
 export type TafsirEntry = Tables["tafsir"]["Row"];
 export type TafsirEdition = Tables["tafsir_editions"]["Row"];
 export type Profile = Tables["profiles"]["Row"];

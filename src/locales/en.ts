@@ -712,7 +712,7 @@ export const en = {
   "settings.russianGlossNote":
     "About 1.5% of words have no Russian gloss in the upstream corpus and show the English one instead.",
   "settings.uzbekDataNote":
-    "The interface, the AI explanations and the Al-Mukhtasar tafsir are in Uzbek. The word-by-word glosses have no Uzbek corpus imported yet and show the English ones.",
+    "The interface, the AI explanations and the Al-Mukhtasar tafsir are in Uzbek. The word-by-word glosses are in Uzbek where they have been added so far, and in English elsewhere.",
 
   "settings.translations": "Translations",
   "settings.translationsDescription":
