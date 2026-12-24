@@ -723,7 +723,7 @@ export const uz: Dictionary = {
   "settings.russianGlossNote":
     "Manba korpusida so'zlarning taxminan 1,5% uchun ruscha so'zma-so'z ma'no yo'q — ular o'rniga inglizchasi ko'rsatiladi.",
   "settings.uzbekDataNote":
-    "Interfeys, sun'iy intellekt izohlari va «Ал-Мухтасар» tafsiri o'zbek tilida. So'zma-so'z ma'nolar hali o'zbekchada yuklanmagani uchun inglizchasi ko'rsatiladi.",
+    "Interfeys, sun'iy intellekt izohlari va «Ал-Мухтасар» tafsiri o'zbek tilida. So'zma-so'z ma'nolar qo'shilgan joylarda o'zbekcha, qolganlarida inglizcha ko'rsatiladi.",
 
   "settings.translations": "Tarjimalar",
   "settings.translationsDescription":

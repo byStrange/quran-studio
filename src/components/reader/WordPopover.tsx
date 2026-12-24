@@ -11,11 +11,26 @@ import { wordGloss } from "@/lib/language";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/feedback";
 
+/** A gloss that replaces the word's own, as the reader printed it. */
+export interface PrintedGloss {
+  text: string;
+  /** The Arabic run it covers, when that is more than this one word. */
+  phrase: string | null;
+}
+
 /**
  * The AI explanation is fetched only once the user opens a word, so opening a
  * ruku never triggers hundreds of generations.
  */
-function WordDetail({ word, verse }: { word: Word; verse: VerseContext }) {
+function WordDetail({
+  word,
+  verse,
+  gloss,
+}: {
+  word: Word;
+  verse: VerseContext;
+  gloss?: PrintedGloss;
+}) {
   const t = useT();
   const queryClient = useQueryClient();
   const language = useLanguage();
@@ -51,8 +66,21 @@ function WordDetail({ word, verse }: { word: Word; verse: VerseContext }) {
             </div>
           ) : null}
         </div>
-        <div className="pt-1 text-right text-sm font-medium text-fg">{wordGloss(word, language)}</div>
+        <div className="pt-1 text-right text-sm font-medium text-fg">
+          {gloss && !gloss.phrase ? gloss.text : wordGloss(word, language)}
+        </div>
       </div>
+
+      {gloss?.phrase ? (
+        <div className="rounded-lg bg-surface-2 px-3 py-2 text-center">
+          <div dir="rtl" className="arabic-sm text-fg" data-selectable>
+            {gloss.phrase}
+          </div>
+          <div className="mt-1 text-sm text-fg" data-selectable>
+            {gloss.text}
+          </div>
+        </div>
+      ) : null}
 
       <div className="border-t border-border pt-3">
         <div className="mb-1.5 flex items-center gap-1.5 text-[0.6875rem] font-medium uppercase tracking-wider text-fg-subtle">
@@ -105,11 +133,13 @@ export function WordPopover({
   word,
   verse,
   status,
+  gloss,
   children,
 }: {
   word: Word;
   verse: VerseContext;
   status: WordStatus | undefined;
+  gloss?: PrintedGloss;
   /** The trigger. Must be a single element that can take a ref. */
   children: ReactElement;
 }) {
@@ -133,7 +163,7 @@ export function WordPopover({
             "shadow-xl shadow-black/20 animate-rise",
           )}
         >
-          <WordDetail word={word} verse={verse} />
+          <WordDetail word={word} verse={verse} gloss={gloss} />
 
           <div className="mt-4 flex gap-2 border-t border-border pt-3">
             <Button

@@ -46,3 +46,38 @@ export function splitVerseWords(
 
   return ranges.length === count ? ranges : null;
 }
+
+/** Consecutive words that share one printed gloss, or a word with none. */
+export interface GlossRun<W> {
+  words: W[];
+  /** The phrase gloss, or null where the word falls back to its own. */
+  gloss: string | null;
+}
+
+/**
+ * Groups a verse's words into the runs its Uzbek glosses were printed under.
+ *
+ * Every word comes out exactly once and in order. A segment is used only when
+ * the words it names are all there; otherwise its words stand alone, so a bad
+ * row costs a gloss rather than an Arabic word.
+ */
+export function groupByGloss<W extends { position: number }>(
+  words: readonly W[],
+  segments: readonly { start_position: number; end_position: number; gloss: string }[],
+): GlossRun<W>[] {
+  const byStart = new Map(segments.map((segment) => [segment.start_position, segment]));
+  const runs: GlossRun<W>[] = [];
+  for (let i = 0; i < words.length; ) {
+    const segment = byStart.get(words[i]!.position);
+    const length = segment ? segment.end_position - segment.start_position + 1 : 1;
+    const run = words.slice(i, i + length);
+    if (segment && run.length === length && run.at(-1)!.position === segment.end_position) {
+      runs.push({ words: run, gloss: segment.gloss });
+      i += length;
+    } else {
+      runs.push({ words: [words[i]!], gloss: null });
+      i += 1;
+    }
+  }
+  return runs;
+}
