@@ -54,6 +54,34 @@ export interface GlossRun<W> {
   gloss: string | null;
 }
 
+/** A printed gloss as one word sees it: its text, and the phrase if shared. */
+export interface PrintedGloss {
+  text: string;
+  /** The Arabic the gloss covers, when that is more than the word itself. */
+  phrase: string | null;
+}
+
+/**
+ * The printed gloss of each word in a verse, by word id.
+ *
+ * For places that show a word away from its line (the vocabulary cards). A
+ * phrase's gloss is not any one of its words' meaning, so it always comes with
+ * the phrase, and both have to be shown together. Words without one are absent.
+ */
+export function printedGlosses(
+  words: readonly { id: number; position: number; arabic: string }[],
+  segments: Parameters<typeof groupByGloss>[1],
+): Map<number, PrintedGloss> {
+  const glosses = new Map<number, PrintedGloss>();
+  const ordered = [...words].sort((a, b) => a.position - b.position);
+  for (const { words: run, gloss } of groupByGloss(ordered, segments)) {
+    if (gloss === null) continue;
+    const phrase = run.length > 1 ? run.map((word) => word.arabic).join(" ") : null;
+    for (const word of run) glosses.set(word.id, { text: gloss, phrase });
+  }
+  return glosses;
+}
+
 /**
  * Groups a verse's words into the runs its Uzbek glosses were printed under.
  *

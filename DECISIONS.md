@@ -932,8 +932,7 @@ that is Uzbek in most places for one that is Uzbek in none.
 
 **No per-word `gloss_uz` column.** There is nothing upstream to fill it with,
 and a column that is null for all 77,429 rows is a promise the data cannot keep.
-Uzbek word-level lookups read the English glosses, and `lib/language.ts` says
-so. The Uzbek word-by-word that *is* built in-app is phrase-level and lives in
+Uzbek word-level lookups through `lib/language.ts` read the English glosses. The Uzbek word-by-word that *is* built in-app is phrase-level and lives in
 `gloss_uz_segments` (see the gloss contribution tool below), not on the word.
 
 **The Uzbek prompt carries writing notes; English and Russian do not.**
@@ -1064,6 +1063,13 @@ no prose, and the meaning tied to the *sound* of each word.
   which words it covers. Words with no segment show the English gloss. Segments
   load separately from the verses, network-first, because this corpus still grows
   while verses are cached for good; the offline Quran pack carries a copy.
+- **Vocabulary cards show the printed gloss, with its phrase.** `quiz_pool` only
+  knows per-word glosses and answers Uzbek in English, so the client looks up
+  the segments for the cards it was dealt. A word glossed alone shows its own
+  Uzbek; a word inside a phrase shows the phrase and its gloss together, because
+  the gloss is not that one word's meaning. Words with no segment stay English.
+  In both quizzes the ayah falls back to Alouddin Mansur's translation before
+  English, since `translation_uz` has not been imported.
 - **A whole juz can be imported at once.** `pnpm seed:wbw-uz` loads a file
   transcribed from page photographs outside the app. It uses the service role,
   so it bypasses the review queue; it refuses ranges that do not match
