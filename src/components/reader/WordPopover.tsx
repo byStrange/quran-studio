@@ -7,16 +7,10 @@ import type { VerseContext, Word, WordStatus } from "@/lib/types";
 import { describeAiError, getWordContext, isTauri } from "@/lib/ai";
 import { usePendingMarks, useSetWordsStatus } from "@/hooks/useProgress";
 import { useLanguage, useT } from "@/providers/I18nProvider";
+import type { PrintedGloss } from "@/lib/interlinear";
 import { wordGloss } from "@/lib/language";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/feedback";
-
-/** A gloss that replaces the word's own, as the reader printed it. */
-export interface PrintedGloss {
-  text: string;
-  /** The Arabic run it covers, when that is more than this one word. */
-  phrase: string | null;
-}
 
 /**
  * The AI explanation is fetched only once the user opens a word, so opening a

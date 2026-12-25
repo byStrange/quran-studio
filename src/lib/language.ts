@@ -212,7 +212,8 @@ export type GlossedWord = Pick<Word, "gloss_en" | "gloss_ru">;
  * words, not single words, so Uzbek glosses live in `gloss_uz_segments` (a gloss
  * per range of positions) rather than on the word. A per-word lookup therefore
  * has no Uzbek value to return and falls back to the English gloss. The reader
- * prints the segments themselves, under the run each covers (`InterlinearText`).
+ * prints the segments themselves, under the run each covers (`InterlinearText`),
+ * and the vocabulary cards look them up separately (`lib/uzbekGlosses.ts`).
  */
 export function wordGloss(word: GlossedWord, language: Language): string | null {
   if (language === "ru") return word.gloss_ru || word.gloss_en;

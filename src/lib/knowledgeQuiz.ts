@@ -28,6 +28,7 @@ import { supabase } from "./supabase";
 import type { Database } from "./database.types";
 import type { TranslationKey } from "@/locales/en";
 import type { QuizScope } from "./types";
+import { withUzbekTranslations } from "./uzbekGlosses";
 
 export type KnowledgeQuestionKind = Database["public"]["Enums"]["knowledge_question_kind"];
 
@@ -113,7 +114,8 @@ export async function drawVerses(request: VersePoolRequest): Promise<QuizVerse[]
     p_ruku: request.scope === "ruku" ? (request.ruku ?? undefined) : undefined,
   });
   if (error) throw error;
-  return (data ?? []) as QuizVerse[];
+  const verses = (data ?? []) as QuizVerse[];
+  return request.language === "uz" ? withUzbekTranslations(verses) : verses;
 }
 
 // --- tafsir ----------------------------------------------------------------

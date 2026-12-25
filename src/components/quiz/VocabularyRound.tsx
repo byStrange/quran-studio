@@ -27,6 +27,8 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/providers/AuthProvider";
 import { useLanguage, useT, useIntervalUnits } from "@/providers/I18nProvider";
 import { verseTranslation } from "@/lib/language";
+import type { PrintedGloss } from "@/lib/interlinear";
+import { fetchPrintedGlosses, withUzbekTranslations } from "@/lib/uzbekGlosses";
 import { formatInterval, gradePassed, isDue, minutesUntil, type ReviewGrade } from "@/lib/vocabulary";
 import type { WordStatus } from "@/lib/types";
 import { verseKey } from "@/lib/utils";
@@ -42,6 +44,8 @@ interface QuizWord {
   arabic: string;
   transliteration: string | null;
   gloss: string;
+  /** The Uzbek gloss, which `quiz_pool` does not know; shown over `gloss`. */
+  uzbek?: PrintedGloss;
   status: WordStatus;
   tracked: boolean;
   surah_number: number;
@@ -98,7 +102,13 @@ export function VocabularyRound({
         p_ruku: config.scope === "ruku" ? (config.ruku ?? undefined) : undefined,
       });
       if (error) throw error;
-      return (data ?? []) as QuizWord[];
+      const words = (data ?? []) as QuizWord[];
+      if (language !== "uz") return words;
+      const [uzbek, translated] = await Promise.all([
+        fetchPrintedGlosses(words.map((word) => word.verse_id)),
+        withUzbekTranslations(words),
+      ]);
+      return translated.map((word) => ({ ...word, uzbek: uzbek.get(word.word_id) }));
     },
   });
 
@@ -269,7 +279,7 @@ export function VocabularyRound({
                     {word.arabic}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-fg-muted">
-                    {word.gloss}
+                    {word.uzbek?.text ?? word.gloss}
                   </span>
                   <span className="shrink-0 text-[0.75rem] tabular-nums text-fg-subtle">
                     {verseKey(word.surah_number, word.ayah_number)}
@@ -334,7 +344,14 @@ export function VocabularyRound({
                 <p className="text-[0.6875rem] font-medium uppercase tracking-wider text-fg-subtle">
                   {t("quiz.itMeans")}
                 </p>
-                <p className="mt-1.5 text-[0.9375rem] font-medium text-fg">{question!.gloss}</p>
+                {question!.uzbek?.phrase ? (
+                  <p className="arabic-sm mt-2 text-fg" dir="rtl">
+                    <HighlightedArabic text={question!.uzbek.phrase} mark={question!.arabic} />
+                  </p>
+                ) : null}
+                <p className="mt-1.5 text-[0.9375rem] font-medium text-fg">
+                  {question!.uzbek?.text ?? question!.gloss}
+                </p>
 
                 <p className="mt-4 text-[0.6875rem] font-medium uppercase tracking-wider text-fg-subtle">
                   {t("quiz.inContext", {

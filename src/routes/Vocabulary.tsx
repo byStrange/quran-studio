@@ -8,6 +8,8 @@ import { useSurahs } from "@/hooks/useQuranData";
 import { usePendingMarks, useSetWordsStatus, useVocabularyOverview } from "@/hooks/useProgress";
 import { useIntervalUnits, useLanguage, useT } from "@/providers/I18nProvider";
 import { wordGloss } from "@/lib/language";
+import type { PrintedGloss } from "@/lib/interlinear";
+import { fetchPrintedGlosses } from "@/lib/uzbekGlosses";
 import { formatInterval, isDue, minutesUntil } from "@/lib/vocabulary";
 import { Page } from "@/components/layout/AppShell";
 import { Card, CardBody, StatTile } from "@/components/ui/card";
@@ -29,8 +31,10 @@ interface VocabRow {
     transliteration: string | null;
     gloss_en: string | null;
     gloss_ru: string | null;
-    verse: { surah_number: number; ayah_number: number; ruku_number: number };
+    verse: { id: number; surah_number: number; ayah_number: number; ruku_number: number };
   };
+  /** The printed Uzbek gloss, when the app is in Uzbek and the word has one. */
+  uzbek?: PrintedGloss;
 }
 
 export function Vocabulary() {
@@ -48,7 +52,7 @@ export function Vocabulary() {
   const overview = useVocabularyOverview();
 
   const words = useQuery({
-    queryKey: ["vocabulary", user?.id, statusFilter, surahFilter],
+    queryKey: ["vocabulary", user?.id, language, statusFilter, surahFilter],
     enabled: Boolean(user),
     queryFn: async (): Promise<VocabRow[]> => {
       let query = supabase
@@ -56,7 +60,7 @@ export function Vocabulary() {
         .select(
           "status, review_count, correct_count, due_at, " +
             "word:quran_words!inner(id, arabic, transliteration, gloss_en, gloss_ru, " +
-            "verse:quran_verses!inner(surah_number, ayah_number, ruku_number))",
+            "verse:quran_verses!inner(id, surah_number, ayah_number, ruku_number))",
         )
         .limit(500);
 
@@ -75,7 +79,10 @@ export function Vocabulary() {
 
       const { data, error } = await query;
       if (error) throw error;
-      return (data ?? []) as unknown as VocabRow[];
+      const rows = (data ?? []) as unknown as VocabRow[];
+      if (language !== "uz") return rows;
+      const uzbek = await fetchPrintedGlosses(rows.map((row) => row.word.verse.id));
+      return rows.map((row) => ({ ...row, uzbek: uzbek.get(row.word.id) }));
     },
   });
 
@@ -193,7 +200,14 @@ export function Vocabulary() {
                   <div className="min-w-0 flex-1">
                     {/* Wraps on a phone, where there is no width to truncate
                         into and the gloss is the point of the row. */}
-                    <div className="text-sm text-fg md:truncate">{wordGloss(row.word, language)}</div>
+                    <div className="text-sm text-fg md:truncate">
+                      {row.uzbek?.text ?? wordGloss(row.word, language)}
+                    </div>
+                    {row.uzbek?.phrase ? (
+                      <div className="arabic-sm text-left text-fg-muted">
+                        <bdi>{row.uzbek.phrase}</bdi>
+                      </div>
+                    ) : null}
                     <Link
                       to={`/read/${row.word.verse.ruku_number}`}
                       className="text-[0.75rem] text-fg-subtle transition-colors hover:text-accent"
